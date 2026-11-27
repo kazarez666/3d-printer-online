@@ -1,9 +1,9 @@
 import { PRODUCTS } from './products.js';
-import { ACHIEVEMENTS, ECONOMY, EQUIPMENT, MATERIALS, PRINTERS, PRINT_MODES, RESEARCH, STAFF, STAGES } from './economy.js';
+import { ACHIEVEMENTS, ECONOMY, EQUIPMENT, FINISHES, MATERIALS, PRINTERS, PRINT_MODES, RESEARCH, STAFF, STAGES, finishFor, rollFinish } from './economy.js';
 
 export { ACHIEVEMENTS, ECONOMY, EQUIPMENT, MATERIALS, PRINTERS, PRINT_MODES, RESEARCH, STAFF, STAGES };
 
-const VERSION = 3;
+const VERSION = 4;
 const products = new Map(PRODUCTS.map((item) => [item.id, item]));
 const materials = new Map(MATERIALS.map((material) => [material.id, material]));
 const staff = new Map(STAFF.map((worker) => [worker.id, worker]));
@@ -33,6 +33,8 @@ const assigned = (s, id) => Object.values(s.assignments).filter((assignedId) => 
 const count = (s, type) => s.equipment.filter((item) => item.type === type).length;
 const has = (s, id) => s.research.includes(id);
 const workerCount = (s, role) => s.staff[role] || 0;
+const collectionModels = s => new Set(s.collection.map(item => item.model));
+const editionKey = item => `${item.model}/${finishFor(item.finish).id}`;
 
 export function initialState(now = Date.now()) {
   return {
@@ -86,6 +88,7 @@ function itemFrom(raw) {
     color: integer(raw.color, 0, 0xffffff, defaultColor),
     quality: integer(raw.quality, 1, 100, 76),
     rarity: product.rarity,
+    finish: finishFor(raw.finish).id,
     price: integer(raw.price, 1, 10000000, product.price),
     ...(Number.isInteger(raw.slot) && raw.slot >= -1 ? { slot: Math.min(raw.slot, 71) } : {}),
   };
@@ -101,6 +104,7 @@ function jobFrom(raw, now) {
     color: integer(raw.color, 0, 0xffffff, defaultColor),
     tier: integer(raw.tier, 1, 5),
     mode: Object.hasOwn(PRINT_MODES, raw.mode) ? raw.mode : 'standard',
+    finish: finishFor(raw.finish).id,
   };
 }
 
@@ -162,9 +166,15 @@ export function migrate(raw, now = Date.now()) {
     s.stock[material.id] = integer(stock[material.id], 0, stockLimit, s.stock[material.id] ?? 0);
   }
   s.inventory = array(raw.inventory).slice(0, 1500).map(itemFrom).filter(Boolean);
-  s.collection = array(raw.collection).slice(0, PRODUCTS.length).map(itemFrom).filter(Boolean);
+  const collection = array(raw.collection).slice(0, PRODUCTS.length * FINISHES.length).map(itemFrom).filter(Boolean);
   s.inventory = s.inventory.filter((item, index, entries) => entries.findIndex((entry) => entry.id === item.id) === index);
-  s.collection = s.collection.filter((item, index, entries) => entries.findIndex((entry) => entry.model === item.model) === index);
+  const editions = new Set();
+  for (const item of collection) {
+    const key = editionKey(item);
+    if (editions.has(key)) continue;
+    editions.add(key);
+    s.collection.push(item);
+  }
   s.completed = itemFrom(raw.completed);
   s.job = s.completed ? null : jobFrom(raw.job, now);
   s.orders = array(raw.orders).slice(0, 8).filter((entry) => entry && products.has(entry.model) && entry.id != null)
@@ -203,7 +213,7 @@ export function migrate(raw, now = Date.now()) {
   s.lines = s.lines.filter((line, index, lines) => lines.findIndex((other) => other.printer === line.printer || other.id === line.id) === index);
   const savedStats = record(raw.stats);
   for (const key of Object.keys(s.stats)) s.stats[key] = integer(savedStats[key], 0, Number.MAX_SAFE_INTEGER);
-  s.stats.collected = Math.max(s.stats.collected, s.collection.length);
+  s.stats.collected = Math.max(s.stats.collected, collectionModels(s).size);
   setSettings(s, record(raw.settings));
   s.achievements = [...new Set(array(raw.achievements).filter((id) => named(ACHIEVEMENTS, id)))];
   s.setRewards = [...new Set(array(raw.setRewards).filter((category) => PRODUCTS.some((product) => product.category === category)))];
@@ -242,7 +252,7 @@ export function isUnlocked(s, product) {
   const requirements = product.unlock || {};
   const rareUnlock = product.rarity === 'legendary' ? 2 + product.tier : product.rarity === 'epic' ? 1 + product.tier : product.rarity === 'rare' ? Math.max(0, product.tier - 1) : 0;
   return s.stats.orders >= (requirements.orders ?? rareUnlock)
-    && s.collection.length >= (requirements.collection ?? 0)
+    && (!requirements.collection || collectionModels(s).size >= requirements.collection)
     && (!requirements.research || has(s, requirements.research));
 }
 
@@ -331,12 +341,13 @@ function getQuality(s, product, material, tier, setting, automated) {
   return Math.max(40, Math.min(100, base - rarePenalty + inspect + (has(s, 'quality') ? 5 : 0)));
 }
 
-function makeItem(s, model, materialId, color, tier, mode, automated = false) {
+function makeItem(s, model, materialId, color, tier, mode, automated = false, finishId) {
   const product = products.get(model);
   const material = materials.get(materialId);
   const quality = getQuality(s, product, material, tier, PRINT_MODES[mode], automated);
-  const price = Math.round(product.price * (0.52 + quality / 151) * (1 + material.quality * 0.012));
-  return { id: nextId(s, 'item'), model, material: materialId, color, quality, rarity: product.rarity, price };
+  const finish = finishFor(finishId);
+  const price = Math.round(product.price * (0.52 + quality / 151) * (1 + material.quality * 0.012) * (1 + finish.premium));
+  return { id: nextId(s, 'item'), model, material: materialId, color, quality, rarity: product.rarity, price, finish: finish.id };
 }
 
 function storeItem(s, id) {
@@ -524,8 +535,8 @@ export function getCollectionSets(s) {
     entry.total++;
     groups.set(product.category, entry);
   }
-  for (const item of s.collection) {
-    const group = groups.get(products.get(item.model)?.category);
+  for (const model of collectionModels(s)) {
+    const group = groups.get(products.get(model)?.category);
     if (group) group.count++;
   }
   return [...groups.values()].map((entry) => ({
@@ -536,13 +547,14 @@ export function getCollectionSets(s) {
 }
 
 function shelve(s, item) {
-  if (s.collection.some((entry) => entry.model === item.model)) return fail('duplicate');
+  if (s.collection.some((entry) => editionKey(entry) === editionKey(item))) return fail('duplicate');
+  const newModel = !s.collection.some(entry => entry.model === item.model);
   const vacant = Array.from({ length: shelfCapacity(s) }, (_, index) => index)
     .find((slot) => !s.collection.some((entry) => slot === entry.slot));
   item.slot = vacant ?? -1;
   s.collection.push(item);
-  s.stats.collected = s.collection.length;
-  s.reputation++;
+  s.stats.collected = collectionModels(s).size;
+  if (newModel) s.reputation++;
   const category = products.get(item.model).category;
   const set = getCollectionSets(s).find((entry) => entry.id === category);
   if (set && set.count === set.total && !set.claimed) {
@@ -556,7 +568,8 @@ function shelve(s, item) {
 function finishOrder(s, id, now) {
   const order = named(s.orders, id);
   if (!order || order.expires <= now) return fail('missing');
-  const items = orderEligible(s, order).slice(0, order.qty);
+  const items = orderEligible(s, order)
+    .sort((a, b) => finishFor(a.finish).premium - finishFor(b.finish).premium).slice(0, order.qty);
   if (items.length < order.qty) return fail('missing', { needed: order.qty, available: items.length });
   const sent = new Set(items.map((item) => item.id));
   s.inventory = s.inventory.filter((item) => !sent.has(item.id));
@@ -676,6 +689,7 @@ function applyAction(s, type, payload, now) {
       s.stats.materialUsed += estimate.grams;
       s.job = {
         model: s.model, material: s.material, color: s.color, tier: s.activeTier, mode: s.qualityMode,
+        finish: s.stats.printed > 0 ? rollFinish(s.qualityMode, Math.random()) : 'standard',
         started: now, ends: now + Math.round(estimate.seconds * 1000),
       };
       s.tutorial = Math.max(2, s.tutorial);
@@ -1037,8 +1051,8 @@ export function tick(s, now = Date.now()) {
   const from = s.lastSeen;
   const fromNet = s.stats.autoRevenue - s.stats.autoCosts;
   if (s.job && s.job.ends <= now) {
-    const { model, material, color, tier, mode } = s.job;
-    s.completed = makeItem(s, model, material, color, tier, mode);
+    const { model, material, color, tier, mode, finish } = s.job;
+    s.completed = makeItem(s, model, material, color, tier, mode, false, finish);
     s.job = null;
     s.stats.printed++;
     s.tutorial = Math.max(s.tutorial, 3);

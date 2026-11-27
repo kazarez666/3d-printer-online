@@ -18,7 +18,7 @@ const particleColor = new T.Color(0xffd694);
 
 function matsOf(mesh) { return Array.isArray(mesh.material) ? mesh.material : [mesh.material]; }
 
-function tuneMaterials(product, plane, materialId) {
+function tuneMaterials(product, plane, materialId, finish = 'standard') {
   const tuned = new Map();
   product.traverse(object => {
     if (!object.isMesh) return;
@@ -42,16 +42,39 @@ function tuneMaterials(product, plane, materialId) {
         material.emissive.copy(material.color);
         material.emissiveIntensity = .36;
       }
+      if (finish === 'pearl') {
+        material.color.lerp(new T.Color(0xf5e4ff), .24);
+        material.roughness = .31;
+        material.metalness = .12;
+      } else if (finish === 'crystal') {
+        material.color.lerp(new T.Color(0x7efbff), .36);
+        material.roughness = .23;
+        material.metalness = .19;
+      } else if (finish === 'chameleon') {
+        material.roughness = .27;
+        material.metalness = .26;
+      } else if (finish === 'gilded') {
+        material.color.lerp(new T.Color(0xf6b84a), .76);
+        material.roughness = .28;
+        material.metalness = .55;
+        material.emissive.setHex(0x704618);
+        material.emissiveIntensity = .23;
+      }
       const theme = materialId === 'rainbow'
         ? 'diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.49)+vec3(0.34)*sin(printWorldY*8.4+vec3(0.0,2.1,4.2)),0.54);'
         : materialId === 'wood'
           ? 'diffuseColor.rgb*=0.91+sin(printWorldY*199.0+sin(printWorldY*81.0)*0.43)*0.061;'
           : '';
+      const coating = finish === 'crystal'
+        ? 'diffuseColor.rgb *= 0.78 + 0.3*smoothstep(0.2,0.65,cos(printWorldY*39.0+normalize(vViewPosition).x*9.0));'
+        : finish === 'chameleon'
+          ? 'diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.6,0.4,0.58)+0.35*sin(normalize(vViewPosition).x*6.0+printWorldY*9.0+vec3(0.0,1.5,4.4)),0.67);'
+          : '';
       material.onBeforeCompile = shader => {
         shader.vertexShader = 'varying float printWorldY;\n' + shader.vertexShader.replace('#include <project_vertex>', 'printWorldY=(modelMatrix*vec4(transformed,1.0)).y;\n#include <project_vertex>');
-        shader.fragmentShader = 'varying float printWorldY;\n' + shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>\n${theme}\nfloat printRidges=0.895+0.105*smoothstep(-0.74,0.45,sin(printWorldY*261.0));\ndiffuseColor.rgb*=printRidges;`);
+        shader.fragmentShader = 'varying float printWorldY;\n' + shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>\n${theme}\n${coating}\nfloat printRidges=0.895+0.105*smoothstep(-0.74,0.45,sin(printWorldY*261.0));\ndiffuseColor.rgb*=printRidges;`);
       };
-      material.customProgramCacheKey = () => `tycoon-print-layers/${materialId ?? 'pla'}`;
+      material.customProgramCacheKey = () => `tycoon-print-layers/${materialId ?? 'pla'}/${finish}`;
       tuned.set(source, material);
       return material;
     });
@@ -272,7 +295,7 @@ function createCollection(parent) {
         active = holder;
       }
       const figure = createProduct(model, entry.color ?? 0xe98cb4);
-      cleanups.push(tuneMaterials(figure, null, entry.material));
+      cleanups.push(tuneMaterials(figure, null, entry.material, entry.finish));
       figure.scale.setScalar(.695);
       holder.add(figure);
     }
@@ -307,13 +330,13 @@ function buildInspection(parent) {
   return {
     pedestal,
     update(view, elapsed, dragging) {
-      const signature = `${view.model}/${view.color}/${view.material}`;
+      const signature = `${view.model}/${view.color}/${view.material}/${view.finish}`;
       if (signature !== current) {
         current = signature;
         object.clear();
         cleanup?.();
         const figure = createProduct(view.model, view.color);
-        cleanup = tuneMaterials(figure, null, view.material);
+        cleanup = tuneMaterials(figure, null, view.material, view.finish);
         figure.scale.setScalar(1.85);
         object.add(figure);
       }
@@ -525,8 +548,8 @@ export function createScene(canvas, options = {}) {
     nozzleInitialized = false;
   }
 
-  function changePart(model, color, materialId) {
-    const partKey = `${model}/${color}/${materialId}`;
+  function changePart(model, color, materialId, finish) {
+    const partKey = `${model}/${color}/${materialId}/${finish}`;
     if (partKey === lastPart) return;
     lastPart = partKey;
     if (designer) {
@@ -537,7 +560,7 @@ export function createScene(canvas, options = {}) {
     const bounds = new T.Box3().setFromObject(product);
     const maxY = Math.max(.05, bounds.max.y);
     const scale = clamp(1.30 + .022 * printer.tier, .84, 1.40);
-    const cleanup = tuneMaterials(product, cut, materialId);
+    const cleanup = tuneMaterials(product, cut, materialId, finish);
     const sections = sectionContours(product, maxY);
     const offset = group(designLift);
     offset.add(product);
@@ -556,7 +579,7 @@ export function createScene(canvas, options = {}) {
       setupFilament(printer, color);
       activeLayer.material.color.set(color).lerp(new T.Color(0xffe8f8), .58);
     }
-    changePart(model, color, view.material);
+    changePart(model, color, view.material, view.finish);
     lampLight.intensity = view.glow === false ? 2.6 : 7.2;
     transport.visible = nextTier === 0 || elapsed - unpackedTime < .8;
     transport.position.x = -3.13 - clamp((elapsed - unpackedTime) * 1.03, 0, .9) * Number(nextTier > 0);
@@ -705,8 +728,8 @@ export function createScene(canvas, options = {}) {
     update(nextView = {}) {
       view = nextView;
       reportedAt = timestamp();
-      const collectionKey = view.mode === 'collection' ? view.collection?.map(item => `${item.model}/${item.slot}/${item.color}`).join('|') : '';
-      const signature = `${view.tier}/${view.stage}/${view.mode}/${view.model}/${view.color}/${view.material}/${view.ready}/${view.printing}/${view.paused}/${view.glow}/${view.collectionModel}/${collectionKey}/${view.inspect}`;
+      const collectionKey = view.mode === 'collection' ? view.collection?.map(item => `${item.model}/${item.slot}/${item.color}/${item.finish}`).join('|') : '';
+      const signature = `${view.tier}/${view.stage}/${view.mode}/${view.model}/${view.color}/${view.material}/${view.finish}/${view.ready}/${view.printing}/${view.paused}/${view.glow}/${view.collectionModel}/${collectionKey}/${view.inspect}`;
       if (signature !== finishMark) {
         finishMark = signature;
         dirtyUntil = reportedAt + (view.ready ? 1.24 : .79);

@@ -1,6 +1,7 @@
 import { PRODUCTS } from './products.js'
 import { INTRO_ORDERS, PRINTERS, MATERIALS, STAGES, isUnlocked, estimatePrint, orderEligible } from './sim.js'
 import { icon, thumbnail, colorHex, rarityClass, escape } from './ui.js'
+import { finishFor, finishOdds } from './economy.js'
 
 const rarityName = {
   common: ['Обычный', 'Common'], uncommon: ['Необычный', 'Uncommon'], rare: ['Редкий', 'Rare'],
@@ -119,11 +120,21 @@ export function materialShop(state, h) {
 
 const modes = [['fast','Быстро','Fast'], ['standard','Стандарт','Standard'], ['fine','Точно','Fine']]
 
+function describeFinishOdds(mode, h) {
+  const { t, fmt } = h
+  return `<details class="finish-odds">
+    <summary>${t('Шансы отделки','Finish odds')}</summary>
+    <dl>${finishOdds(mode).map(finish => `<dt class="rarity-${finish.rarity}">${t(finish.ru, finish.en)}</dt><dd>${fmt(finish.chance)}%</dd>`).join('')}</dl>
+    <p>${t('Отделка выпадает при ручной печати. Надбавка к свободной продаже до 24%.', 'Finishes are rolled on manual prints. Up to 24% extra on an open sale.')}</p>
+  </details>`
+}
+
 export function printPanel(state, h) {
   const { t, money, fmt } = h
   const product = productFor(state.job?.model || state.completed?.model || state.model)
   const material = materialFor(state.job?.material || state.completed?.material || state.material)
   const ready = state.completed
+  const finish = finishFor(ready?.finish)
   const firstOrder = state.orders.find(order => order.id === INTRO_ORDERS.first.id)
   const canShipFirst = ready && orderEligible(state, firstOrder).some(item => item.id === ready.id)
   const busy = Boolean(state.job)
@@ -146,7 +157,9 @@ export function printPanel(state, h) {
       <div class="selected-object rarity-${rarityClass(ready?.rarity || product.rarity)}">
         <div class="selected-object-art">${thumbnail(product.id, '', color)}</div>
         <div class="selected-object-copy"><strong>${escape(productName(product, t))}</strong><span class="rarity-text"><i></i> ${itemRarity(ready?.rarity || product.rarity, t)}</span>
-        <div class="selected-object-spec"><span>${icon('timer', 14)} ${shownSeconds} ${t('с','s')}</span><span>${icon('spool',14)} ${grams} ${t('г','g')}</span></div></div>
+        <div class="selected-object-spec"><span>${icon('timer', 14)} ${shownSeconds} ${t('с','s')}</span><span>${icon('spool',14)} ${grams} ${t('г','g')}</span></div>
+        ${ready ? `<span data-print-finish="${finish.id}" class="print-finish rarity-${finish.rarity}">${icon('sparkles', 13)} ${t(finish.ru, finish.en)}${finish.premium ? ` · +${Math.round(finish.premium * 100)}%` : ''}</span>` : ''}
+        </div>
       </div>
       <div class="field-heading material-heading"><span>${t('Материал', 'Material')}</span><button class="text-button" data-nav="materials" type="button">${t('Магазин','Shop')} ${icon('chevron',15)}</button></div>
       <label class="material-picker">${icon('spool', 22)}<span class="sr-only">${t('Материал','Material')}</span><select id="material-select" ${editable ? '' : 'disabled'}>
@@ -160,6 +173,7 @@ export function printPanel(state, h) {
       <div class="segments" role="group" aria-label="${t('Режим печати','Print mode')}">
         ${modes.map(([value, ru, en]) => `<button type="button" class="${quality === value ? 'selected' : ''}" data-action="setQualityMode" data-id="${value}" aria-pressed="${quality === value}" ${editable ? '' : 'disabled'}>${t(ru, en)}</button>`).join('')}
       </div>
+      ${state.stats.printed > 0 && editable ? describeFinishOdds(quality, h) : ''}
     </div>
     <div class="control-action">
       ${notInstalled ? `<button class="primary" data-action="buyPrinter" data-tier="1" type="button">${icon('truck', 21)} <span>${t('Купить первый принтер','Buy your first printer')}</span><b>${money(starter.cost)}</b></button>

@@ -1,5 +1,6 @@
 import * as simulation from './sim.js';
 import { COLLECTIONS, PRODUCTS } from './products.js';
+import { finishFor } from './economy.js';
 import './management.css';
 
 const productsById = new Map(PRODUCTS.map(product => [product.id, product]));
@@ -106,13 +107,23 @@ function countColor(value) {
 }
 
 function choices(collection, filter, s) {
-    if (filter === 'rarity') return [...collection].sort((a, b) => rarityWeight(b.rarity) - rarityWeight(a.rarity));
+    if (filter === 'rarity') return [...collection].sort((a, b) => collectibleRank(b) - collectibleRank(a));
     if (filter === 'name') return [...collection].sort((a, b) => String(productsById.get(a.model)?.[s.settings.locale]).localeCompare(String(productsById.get(b.model)?.[s.settings.locale]), s.settings.locale));
     return [...collection].sort((a, b) => (a.slot ?? 999) - (b.slot ?? 999));
 }
 
 function rarityWeight(id) {
     return Object.keys(rarityNames).indexOf(id);
+}
+
+function collectibleRank(item) {
+    return Math.max(rarityWeight(item.rarity), rarityWeight(finishFor(item.finish).rarity));
+}
+
+function itemFinishBadge(item, h) {
+    const finish = finishFor(item.finish);
+    if (!finish.premium) return '';
+    return `<span class="print-finish rarity-${finish.rarity}" data-item-finish="${finish.id}">${icon(h, 'sparkles')} ${h.t(finish.ru, finish.en)}</span>`;
 }
 
 function collectionView(s, h) {
@@ -125,7 +136,7 @@ function collectionView(s, h) {
     const shelfCodes = new Set(collection.filter(item => Number.isInteger(item.slot) && item.slot >= 0).map(item => item.slot));
     const allSets = simulation.getCollectionSets(s);
     const vacancies = Array.from({ length: cap }, (_, slot) => slot).filter(slot => !shelfCodes.has(slot)).slice(0, 5);
-    return `<div class="mg-stat-row">${stat(h, 'layers', `${h.fmt(new Set(collection.map(item => item.model)).size)} / ${PRODUCTS.length}`, h.t('Моделей в коллекции', 'Models collected'))}${stat(h, 'grid', `${shelfCodes.size} / ${cap}`, h.t('Мест занято', 'Shelf spaces used'))}${stat(h, 'trophy', `${collection.filter(item => rarityWeight(item.rarity) >= 2).length}`, h.t('Редкие и выше', 'Rare and higher'))}</div>
+    return `<div class="mg-stat-row">${stat(h, 'layers', `${h.fmt(new Set(collection.map(item => item.model)).size)} / ${PRODUCTS.length}`, h.t('Моделей в коллекции', 'Models collected'))}${stat(h, 'grid', `${shelfCodes.size} / ${cap}`, h.t('Мест занято', 'Shelf spaces used'))}${stat(h, 'trophy', `${collection.filter(item => collectibleRank(item) >= 2).length}`, h.t('Редкие и выше', 'Rare and higher'))}</div>
         <div class="mg-toolbar"><label>${h.t('Подборка', 'Set')}<select data-manage-field="collectionFilter">${option('', h.t('Все изделия', 'All items'), !group)}${categories.map(id => option(id, categoryLabel(id, h), group === id)).join('')}</select></label><label>${h.t('Сортировка', 'Sort by')}<select data-manage-field="collectionSort">${option('shelf', h.t('Порядок на полке', 'Shelf position'), state.collectionSort === 'shelf')}${option('rarity', h.t('Редкость', 'Rarity'), state.collectionSort === 'rarity')}${option('name', h.t('Название', 'Name'), state.collectionSort === 'name')}</select></label>${state.inspect ? manageButton('inspect', `${icon(h, 'grid')}${h.t('Общий вид', 'Full shelf')}`) : ''}</div>
         <div class="mg-set">${allSets.filter(set => group ? set.id === group : set.count > 0).map(set => `<div><strong>${esc(categoryLabel(set.id, h))}</strong> ${set.count} / ${set.total}${meter(set.count, set.total, h.t('Прогресс набора', 'Set progress'))}${set.claimed ? `<small class="mg-success">${icon(h, 'check')}${h.t('Награда получена', 'Reward earned')}</small>` : `<small>${h.t('Награда', 'Reward')} ${h.money(set.reward)}</small>`}</div>`).join('')}</div>
         <div class="mg-products">${shown.map(item => collectionCard(item, cap, state.inspect, shelfCodes, h)).join('')}${group ? '' : vacancies.map(n => `<div class="mg-shelf-empty">${icon(h, 'layers')}<span>${h.t('Свободное место', 'Empty slot')} ${n + 1}</span></div>`).join('')}</div>
@@ -135,7 +146,7 @@ function collectionView(s, h) {
 function collectionCard(item, cap, inspected, slots, h) {
     const product = productsById.get(item.model);
     const name = itemName(product, h);
-    return `<article class="mg-product" data-rarity="${esc(item.rarity)}"><button type="button" class="mg-render" data-manage="inspect" data-id="${esc(item.id)}" aria-pressed="${inspected === item.id}" aria-label="${esc(h.t('Осмотреть', 'Inspect') + ' ' + name)}">${h.thumbnail(item.model, name, item.color)}<span>${icon(h, 'rotate')}</span></button><div class="mg-card-body"><h3>${esc(name)}</h3><span class="mg-rarity">${label(rarityNames[item.rarity], h)}</span><label class="mg-field">${h.t('Место на полке', 'Shelf position')}<select data-manage-field="shelfSlot" data-id="${esc(item.id)}">${option(-1, h.t('В запасе', 'In storage'), item.slot == null || item.slot < 0)}${Array.from({ length: cap }, (_, slot) => option(slot, `${slot + 1}${slots.has(slot) && item.slot !== slot ? h.t(' · обмен', ' · swap') : ''}`, item.slot === slot)).join('')}</select></label></div></article>`;
+    return `<article class="mg-product" data-rarity="${esc(item.rarity)}"><button type="button" class="mg-render" data-manage="inspect" data-id="${esc(item.id)}" aria-pressed="${inspected === item.id}" aria-label="${esc(h.t('Осмотреть', 'Inspect') + ' ' + name)}">${h.thumbnail(item.model, name, item.color)}<span>${icon(h, 'rotate')}</span></button><div class="mg-card-body"><h3>${esc(name)}</h3><span class="mg-rarity">${label(rarityNames[item.rarity], h)}</span>${itemFinishBadge(item, h)}<label class="mg-field">${h.t('Место на полке', 'Shelf position')}<select data-manage-field="shelfSlot" data-id="${esc(item.id)}">${option(-1, h.t('В запасе', 'In storage'), item.slot == null || item.slot < 0)}${Array.from({ length: cap }, (_, slot) => option(slot, `${slot + 1}${slots.has(slot) && item.slot !== slot ? h.t(' · обмен', ' · swap') : ''}`, item.slot === slot)).join('')}</select></label></div></article>`;
 }
 
 function minutesUntil(time, h) {
@@ -176,7 +187,7 @@ function warehouseView(s, h) {
     const stacks = new Map();
     for (const item of inventory) {
         if (state.warehouseFilter && item.model !== state.warehouseFilter) continue;
-        const key = `${item.model}/${item.color}/${item.material}/${item.rarity}`;
+        const key = `${item.model}/${item.color}/${item.material}/${item.rarity}/${finishFor(item.finish).id}`;
         if (!stacks.has(key)) stacks.set(key, []);
         stacks.get(key).push(item);
     }
@@ -191,7 +202,7 @@ function warehouseView(s, h) {
 function warehouseCard(items, h) {
     const [item] = items;
     const name = itemName(productsById.get(item.model), h);
-    return `<article class="mg-product" data-rarity="${esc(item.rarity)}"><div class="mg-render">${h.thumbnail(item.model, name, item.color)}<b class="mg-quantity">×${h.fmt(items.length)}</b></div><div class="mg-card-body"><h3>${esc(name)}</h3><span class="mg-rarity">${label(rarityNames[item.rarity], h)}</span><span class="mg-line-value">${h.t('Качество', 'Quality')} ${h.fmt(item.quality)}%</span><div class="mg-card-actions">${simButton('sell', h.money(item.price), { id: item.id }, { primary: true, title: h.t('Продать одно изделие', 'Sell one item') })}${simButton('collect', icon(h, 'layers'), { id: item.id }, { title: h.t('В коллекцию', 'Add to collection') })}</div></div></article>`;
+    return `<article class="mg-product" data-rarity="${esc(item.rarity)}"><div class="mg-render">${h.thumbnail(item.model, name, item.color)}<b class="mg-quantity">×${h.fmt(items.length)}</b></div><div class="mg-card-body"><h3>${esc(name)}</h3><span class="mg-rarity">${label(rarityNames[item.rarity], h)}</span>${itemFinishBadge(item, h)}<span class="mg-line-value">${h.t('Качество', 'Quality')} ${h.fmt(item.quality)}%</span><div class="mg-card-actions">${simButton('sell', h.money(item.price), { id: item.id }, { primary: true, title: h.t('Продать одно изделие', 'Sell one item') })}${simButton('collect', icon(h, 'layers'), { id: item.id }, { title: h.t('В коллекцию', 'Add to collection') })}</div></div></article>`;
 }
 
 function roomOffer(s, h) {

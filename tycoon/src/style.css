@@ -478,3 +478,13 @@ canvas:focus-visible { outline: 2px solid #96f5df; outline-offset: -3px; }
 .offline-blocks { width: 100%; padding: 9px; text-align: left; background: #192a37; border-radius: 7px; font-size: 12px; }
 .offline-blocks strong { color: var(--gold); }
 .offline-blocks ul { margin: 5px 0 0; padding-left: 18px; color: var(--muted); }
+
+.print-finish { display: inline-flex; align-items: center; gap: 4px; color: var(--rarity, var(--muted)); font-size: 11px; font-weight: 650; }
+.print-finish .mg-icon { width: 14px; height: 14px; }
+.print-finish .mg-icon svg { width: 14px; height: 14px; }
+.finish-odds { margin-top: 9px; color: var(--muted); font-size: 11px; grid-column: 1 / -1; }
+.finish-odds summary { cursor: pointer; color: #a7e8da; padding: 4px 0; }
+.finish-odds dl { display: grid; grid-template-columns: 1fr auto; gap: 5px; margin: 5px 0; padding: 8px; border-radius: 6px; background: #14212c; }
+.finish-odds dt { color: var(--rarity, var(--muted)); }
+.finish-odds dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; text-align: right; }
+.finish-odds p { margin-top: 5px; line-height: 1.4; }

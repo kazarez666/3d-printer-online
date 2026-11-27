@@ -7,6 +7,40 @@ export const ECONOMY = {
   lineQueueLimit: 100,
 };
 
+export const FINISHES = [
+  { id: 'standard', ru: 'Обычная', en: 'Standard', rarity: 'common', premium: 0 },
+  { id: 'pearl', ru: 'Перламутр', en: 'Pearlescent', rarity: 'uncommon', premium: 0.02 },
+  { id: 'crystal', ru: 'Кристалл', en: 'Crystal', rarity: 'rare', premium: 0.06 },
+  { id: 'chameleon', ru: 'Хамелеон', en: 'Chameleon', rarity: 'epic', premium: 0.12 },
+  { id: 'gilded', ru: 'Позолота', en: 'Gilded', rarity: 'legendary', premium: 0.24 },
+];
+
+const finishWeights = {
+  fast: [78, 16, 5, 0.8, 0.2],
+  standard: [65, 22, 9, 3, 1],
+  fine: [55, 25, 13, 5, 2],
+};
+
+const finishesById = new Map(FINISHES.map(finish => [finish.id, finish]));
+
+export function finishFor(id) {
+  return finishesById.get(id) ?? FINISHES[0];
+}
+
+export function finishOdds(mode) {
+  const weights = Object.hasOwn(finishWeights, mode) ? finishWeights[mode] : finishWeights.standard;
+  return FINISHES.map((finish, index) => ({ ...finish, chance: weights[index] }));
+}
+
+export function rollFinish(mode, sample) {
+  let remaining = sample * 100;
+  for (const finish of finishOdds(mode)) {
+    remaining -= finish.chance;
+    if (remaining < 0) return finish.id;
+  }
+  return FINISHES.at(-1).id;
+}
+
 const printer = (tier, id, ru, en, cost, speed, quality, area, ruDetail, enDetail) => ({
   tier, id, ru, en, cost, price: cost, speed, quality, area, ruDetail, enDetail,
 });

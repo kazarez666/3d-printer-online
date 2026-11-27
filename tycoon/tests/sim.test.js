@@ -1,6 +1,7 @@
 import { deepEqual, equal, ok } from 'node:assert/strict';
 import { test } from 'node:test';
 import { PRODUCTS } from '../src/products.js';
+import { FINISHES, finishOdds, rollFinish } from '../src/economy.js';
 import {
   act, ECONOMY, getCollectionSets, getRoomOffer, getWorkshopIntro, initialState, INTRO_ORDERS, isUnlocked, MATERIALS, migrate, offline,
   orderEligible, PRINTERS, printProgress, resumeAfterPause, tick, warehouseCapacity,
@@ -82,7 +83,8 @@ test('the first sale adds one persistent cat order and completing it clears the 
   ok(!p.s.orders.some((order) => order.id === first.id));
 });
 
-test('print modes, new filaments and the emergency PLA spool change material and quality correctly', () => {
+test('print modes, new filaments and the emergency PLA spool change material and quality correctly', (t) => {
+  t.mock.method(Math, 'random', () => 0);
   const p = player();
   p.run('buyPrinter', { tier: 1 });
   const fast = p.print('cat', 'fast');
@@ -111,7 +113,8 @@ test('print modes, new filaments and the emergency PLA spool change material and
   ok(p.run('sell').earned > 100);
 });
 
-test('collection tracks distinct 3D items and preserves a reassigned or hidden shelf slot', () => {
+test('collection tracks distinct 3D items and preserves a reassigned or hidden shelf slot', (t) => {
+  t.mock.method(Math, 'random', () => 0);
   const p = player();
   p.run('buyPrinter', { tier: 1 });
   const item = p.print('cat');
@@ -129,6 +132,60 @@ test('collection tracks distinct 3D items and preserves a reassigned or hidden s
   p.run('collect');
   ok(isUnlocked(p.s, allProducts.get('star')));
   ok(getCollectionSets(p.s).some((category) => category.id === 'cats' && category.count === 1));
+});
+
+test('finish odds match the displayed weights and fine mode doubles the standard gilded chance', () => {
+  for (const mode of ['fast', 'standard', 'fine']) {
+    const counts = new Map(FINISHES.map(finish => [finish.id, 0]));
+    for (let index = 0; index < 1000; index++) {
+      const id = rollFinish(mode, (index + 0.5) / 1000);
+      counts.set(id, counts.get(id) + 1);
+    }
+    deepEqual([...counts.values()], finishOdds(mode).map(finish => finish.chance * 10));
+  }
+  equal(finishOdds('fine').at(-1).chance, 2 * finishOdds('standard').at(-1).chance);
+});
+
+test('a rolled finish survives reload and upgrades the print without duplicating model progress', (t) => {
+  let sample = 0.9999;
+  t.mock.method(Math, 'random', () => sample);
+  const p = player();
+  p.run('buyPrinter', { tier: 1 });
+  const usual = p.print('cat');
+  equal(usual.finish, 'standard');
+  p.run('collect');
+  const { job } = p.run('print');
+  equal(job.finish, 'gilded');
+  sample = 0;
+  const save = migrate(JSON.stringify(p.s), p.time());
+  tick(save, job.ends);
+  equal(save.completed.finish, 'gilded');
+  equal(save.completed.quality, usual.quality);
+  equal(save.completed.color, usual.color);
+  ok(save.completed.price > usual.price);
+  const previousReputation = save.reputation;
+  ok(act(save, 'collect', {}, job.ends).ok);
+  equal(save.reputation, previousReputation);
+  equal(save.stats.collected, 1);
+  equal(getCollectionSets(save).find(set => set.id === 'cats').count, 1);
+  deepEqual(migrate(save, job.ends).collection.map(item => item.finish), ['standard', 'gilded']);
+});
+
+test('orders with several qualifying prints keep the rarest finish for the player', (t) => {
+  let sample = 0;
+  t.mock.method(Math, 'random', () => sample);
+  const p = player();
+  p.run('buyPrinter', { tier: 1 });
+  p.print('cat');
+  p.run('sell');
+  sample = 0.999;
+  const gilded = p.print('cat');
+  p.run('take');
+  sample = 0;
+  p.print('cat');
+  p.run('shipOrder', { id: INTRO_ORDERS.first.id });
+  equal(p.s.completed, null);
+  deepEqual(p.s.inventory.map(item => item.id), [gilded.id]);
 });
 
 test('orders reserve only appropriate stock, pay once, unlock blueprints, and deduplicate rewards', () => {
@@ -312,6 +369,11 @@ test('malformed saves normalize values and keep valid language, sound and statis
 });
 
 test('economy reaches five printers and a workshop without ads under multiple play styles', (t) => {
+  let seed = 72;
+  t.mock.method(Math, 'random', () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  });
   for (const strategy of ['variety', 'contracts', 'fast']) {
     const p = player();
     p.run('buyPrinter', { tier: 1 });

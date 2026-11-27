@@ -8,7 +8,7 @@ import '@fontsource/inter/latin-600.css'
 import '@fontsource/inter/latin-700.css'
 import '@fontsource/barlow-condensed/latin-700.css'
 import './style.css'
-import { ECONOMY } from './economy.js'
+import { ECONOMY, finishFor } from './economy.js'
 import { INTRO_ORDERS, initialState, migrate, tick, act, offline, printProgress, resumeAfterPause, isUnlocked, getRoomOffer } from './sim.js'
 import { createScene } from './scene.js'
 import { createPlatform } from './platform.js'
@@ -277,8 +277,9 @@ function renderModal() {
       <button type="button" class="primary" data-ui="close">${icon('check',18)} <span>${t('Продолжить','Continue')}</span></button>
     </div>`
   } else if (panel === 'inspect') {
+    const finish = finishFor(inspection.finish)
     root.hidden = false
-    renderInto('dialog-layer', `<div class="inspection-label">${close}<div>${icon('archive',20)} <strong>${escape(productName(productFor(inspection.model), t))}</strong></div><span>${t('Качество','Quality')} ${inspection.quality ?? 100}%</span></div>`)
+    renderInto('dialog-layer', `<div class="inspection-label">${close}<div>${icon('archive',20)} <strong>${escape(productName(productFor(inspection.model), t))}</strong></div><span>${t('Качество','Quality')} ${inspection.quality ?? 100}% · ${t(finish.ru, finish.en)}</span></div>`)
     return
   } else {
     title = '3D Printer Tycoon'
@@ -351,6 +352,7 @@ function refreshFrame() {
   const now = pauseStarted ?? Date.now()
   const progress = printProgress(state, now)
   const source = panel === 'inspect' && inspection ? inspection : state.job || state.completed || state
+  const finish = finishFor(state.job === source ? undefined : source.finish)
   const sceneStage = document.querySelector('#scene-stage')
   if (scene && !sceneStage?.hidden) {
     scene.update({
@@ -365,7 +367,8 @@ function refreshFrame() {
       model: source.model,
       color: source.color,
       material: source.material,
-      rarity: source.rarity,
+      rarity: finish.premium ? finish.rarity : source.rarity,
+      finish: finish.id,
       ready: Boolean(state.completed),
       mode: mainSceneMode(),
       equipment: state.equipment,
@@ -546,7 +549,8 @@ window.setInterval(() => {
   if (tick(state, now)) {
     pendingDraw = true
     if (jobBefore && state.completed) {
-      audio.play('finish')
+      const rarity = finishFor(state.completed.finish).rarity
+      audio.play(['rare','epic','legendary'].includes(rarity) ? 'rare' : 'finish')
       save(true)
       draw()
     }
