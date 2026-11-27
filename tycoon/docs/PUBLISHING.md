@@ -23,6 +23,17 @@ Vite выводит адрес предпросмотра в терминале.
 
 В ZIP помещается содержимое `dist`. В корне требуется `index.html`. Общий размер файлов после распаковки ограничен 100 МБ. Используйте имена файлов и папок без пробелов и кириллицы. Один архив включает все поддерживаемые языки и устройства. [Заполнение черновика](https://yandex.ru/dev/games/doc/ru/console/add-new-game/draft)
 
+## Готовые файлы
+
+Возьмите `3d-printer-tycoon-yandex.zip` из каталога `release/` для поля загрузки игры. В `3d-printer-tycoon-publication.zip` собраны тот же архив, текст карточки, инструкции, отчёт и папка `promo/`. Отдельный архив `3d-printer-tycoon-source.zip` содержит проект для локальной сборки.
+
+| Поле в консоли | Файл |
+| --- | --- |
+| Иконка и обложка | `icon.png`, `cover.png` |
+| Десктопные скриншоты | `desktop-printing.png`, `desktop-print-complete.png`, `factory-management.png`, `workshop-production.png` |
+| Мобильные скриншоты | `mobile-printing.png`, `mobile-print-complete.png` |
+| Горизонтальный ролик | `gameplay.mp4`, 22 с, 1280 × 720 |
+
 ## Загрузка черновика
 
 1. Войдите в Консоль Яндекс Игр и создайте игру. На вкладке «Черновик» загрузите производственный ZIP. [Консоль разработчика](https://games.yandex.ru/console), [Загрузка игры](https://yandex.ru/dev/games/doc/ru/console/add-new-game)
