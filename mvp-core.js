@@ -1,7 +1,7 @@
 /* 3D PRINTER ONLINE — MVP game rules, no DOM dependencies. */
 const MVP = (() => {
   'use strict';
-  const version='5.0.0', key='printer-mvp-v5', layerCount=36;
+  const version='5.0.1', key='printer-mvp-v5', layerCount=36;
   const toys=[
     {id:'duck',name:'Уточка',src:'assets/duck.obj',color:0xf1bd42,height:1.08,width:1.70,cost:2,value:10,seconds:8,unlock:0,grams:18,icon:'🦆'},
     {id:'british',name:'Британский кот',src:'assets/cats/BritishShorthair.obj',color:0xadb7c2,height:1.34,width:1.85,cost:3,value:15,seconds:10,unlock:0,grams:25,icon:'🐈'},
@@ -48,14 +48,17 @@ const MVP = (() => {
   function sell(s){if(!ready(s))return 0;const j=s.job;s.job=null;s.cash+=j.payout;s.sold++;s.collection[j.id]=(s.collection[j.id]||0)+1;return j.payout;}
   function cancel(s){if(!s.job)return false;s.cash+=s.job.cost;s.job=null;return true;}
   function upgradeCost(s,id){const u=upgrades.find(x=>x.id===id);return u&&s.up[id]<u.max?Math.round(u.base*u.mult**s.up[id]):null;}
-  function buy(s,id){const n=upgradeCost(s,id);if(s.job||n===null||s.cash<n)return false;s.cash-=n;s.up[id]++;return true;}
-  function buyPrinter(s){if(s.job||s.printer!==1||s.cash<printer.cost||s.sold<printer.minSold)return false;s.cash-=printer.cost;s.printer=2;return true;}
+  const reserve=s=>Math.min(...toys.filter(t=>available(s,t)).map(t=>quote(s,t).cost));
+  function canBuy(s,id){const n=upgradeCost(s,id);return !s.job&&n!==null&&s.cash-n>=reserve(s);}
+  function buy(s,id){if(!canBuy(s,id))return false;s.cash-=upgradeCost(s,id);s.up[id]++;return true;}
+  function canBuyPrinter(s){return !s.job&&s.printer===1&&s.sold>=printer.minSold&&s.cash-printer.cost>=reserve(s);}
+  function buyPrinter(s){if(!canBuyPrinter(s))return false;s.cash-=printer.cost;s.printer=2;return true;}
   // Triangle / horizontal plane intersection. Each returned pair is a real mesh section.
   function intersect(a,b,c,y){
     const points=[];for(const [p,q] of [[a,b],[b,c],[c,a]]){if((p[1]<y&&q[1]>=y)||(q[1]<y&&p[1]>=y)){const t=(y-p[1])/(q[1]-p[1]);points.push([p[0]+(q[0]-p[0])*t,y,p[2]+(q[2]-p[2])*t]);}}
     if(points.length!==2||Math.hypot(points[0][0]-points[1][0],points[0][2]-points[1][2])<1e-6)return null;
     return points;
   }
-  return {version,key,layerCount,toys,upgrades,printer,toy,fresh,normalize,available,quote,begin,advance,ready,sell,cancel,upgradeCost,buy,buyPrinter,intersect};
+  return {version,key,layerCount,toys,upgrades,printer,toy,fresh,normalize,available,quote,begin,advance,ready,sell,cancel,upgradeCost,reserve,canBuy,buy,canBuyPrinter,buyPrinter,intersect};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=MVP;
