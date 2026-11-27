@@ -3,7 +3,7 @@ import { ACHIEVEMENTS, ECONOMY, EQUIPMENT, MATERIALS, PRINTERS, PRINT_MODES, RES
 
 export { ACHIEVEMENTS, ECONOMY, EQUIPMENT, MATERIALS, PRINTERS, PRINT_MODES, RESEARCH, STAFF, STAGES };
 
-const VERSION = 2;
+const VERSION = 3;
 const products = new Map(PRODUCTS.map((item) => [item.id, item]));
 const materials = new Map(MATERIALS.map((material) => [material.id, material]));
 const staff = new Map(STAFF.map((worker) => [worker.id, worker]));
@@ -13,6 +13,12 @@ const phaseOrder = ['printing', 'processing', 'inspection', 'packaging', 'wareho
 const stockLimit = 1000000;
 const ore = 'pla';
 const defaultColor = MATERIALS[0].colors[0];
+export const INTRO_ORDERS = {
+  first: { id: 'first-customer', model: 'cat', kind: 'personal', qty: 1, pay: 225, minQuality: 60 },
+  workshop: { id: 'workshop-batch', model: 'duck', kind: 'wholesale', qty: 3, pay: 750, minQuality: 65 },
+};
+const guideOrderIds = new Set(Object.values(INTRO_ORDERS).map((order) => order.id));
+const guideDeadline = Number.MAX_SAFE_INTEGER;
 
 const pass = (extra = {}) => ({ ok: true, ...extra });
 const fail = (code, extra = {}) => ({ ok: false, code, ...extra });
@@ -64,6 +70,7 @@ export function initialState(now = Date.now()) {
     recentOfflineBonus: null,
     boosts: { speedUntil: 0 },
     tutorial: 0,
+    workshopIntroDone: false,
     nextId: 1,
     lastSeen: now,
   };
@@ -169,7 +176,7 @@ export function migrate(raw, now = Date.now()) {
       pay: integer(entry.pay, 1, 10000000),
       minQuality: integer(entry.minQuality, 1, 100, 60),
       ...(entry.color != null ? { color: integer(entry.color, 0, 0xffffff, defaultColor) } : {}),
-      expires: bounded(entry.expires, 0, now + 86400000, now),
+      expires: guideOrderIds.has(String(entry.id)) ? guideDeadline : bounded(entry.expires, 0, now + 86400000, now),
     }));
   const savedStaff = record(raw.staff);
   s.staff = Object.fromEntries(STAFF.filter((worker) => worker.stage <= s.stage).map((worker) => [worker.id, integer(savedStaff[worker.id], 0, 30)]));
@@ -205,6 +212,7 @@ export function migrate(raw, now = Date.now()) {
   s.recentOfflineBonus = rewardFrom(raw.recentOfflineBonus);
   s.boosts.speedUntil = bounded(record(raw.boosts).speedUntil, 0, now + 3600000);
   s.tutorial = integer(raw.tutorial, 0, 4, s.stats.earned > 0 ? 4 : s.tier ? 1 : 0);
+  s.workshopIntroDone = Boolean(raw.workshopIntroDone ?? (s.stage > 1 || s.stats.auto > 0));
   const existingIds = [s.completed, ...s.inventory, ...s.collection, ...s.equipment, ...s.lines, ...s.orders, ...s.lines.map((line) => line.product)]
     .filter(Boolean)
     .map((item) => Number(item.id.match(/-(\d+)$/)?.[1]) || 0);
@@ -298,6 +306,19 @@ export function orderEligible(s, order) {
   return items.filter((item) => item.model === order.model && item.quality >= order.minQuality && (order.color == null || item.color === order.color));
 }
 
+export function getWorkshopIntro(s) {
+  const order = named(s.orders, INTRO_ORDERS.workshop.id);
+  if (!order) return null;
+  const line = s.lines.find((entry) => entry.orderId === order.id);
+  const openPrinters = s.equipment.filter((device) => device.type === 'printer'
+    && !s.lines.some((entry) => entry.printer === device.id));
+  const assignedPrinter = openPrinters.find((device) => s.assignments[device.id] === 'operator');
+  const freeOperator = assigned(s, 'operator') < workerCount(s, 'operator');
+  const printer = line ? named(s.equipment, line.printer) : assignedPrinter ||
+    (freeOperator ? openPrinters.find((device) => !s.assignments[device.id]) : null);
+  return { order, line, printer, available: orderEligible(s, order).length };
+}
+
 function gain(s, amount) {
   s.money += amount;
   s.stats.earned += amount;
@@ -345,6 +366,12 @@ function addOrders(s, now) {
   const possible = PRODUCTS.filter((product) => isUnlocked(s, product));
   const preferred = possible.filter((product) => product.tier === s.tier && (!product.materials?.length || product.materials.includes(ore)));
   let added = false;
+  const guided = s.stage === 0 && s.tutorial === 4 && !s.stats.orders ? INTRO_ORDERS.first
+    : s.stage === 1 && !s.workshopIntroDone ? INTRO_ORDERS.workshop : null;
+  if (guided && !named(s.orders, guided.id)) {
+    s.orders.unshift({ ...guided, expires: guideDeadline });
+    added = true;
+  }
   while (s.orders.length < target && possible.length) {
     const idx = s.nextId + s.stats.orders + s.orders.length;
     const remaining = preferred.filter((product) => !s.orders.some((order) => order.model === product.id));
@@ -535,6 +562,7 @@ function finishOrder(s, id, now) {
   s.inventory = s.inventory.filter((item) => !sent.has(item.id));
   if (s.completed && sent.has(s.completed.id)) s.completed = null;
   s.orders = s.orders.filter((entry) => entry.id !== order.id);
+  if (order.id === INTRO_ORDERS.workshop.id) s.workshopIntroDone = true;
   gain(s, order.pay);
   const firstSaleBonus = noteFirstSale(s);
   s.reputation += order.kind === 'corporate' ? 10 : order.kind === 'wholesale' ? 6 : 4;
@@ -675,7 +703,7 @@ function applyAction(s, type, payload, now) {
         s.reputation++;
         const firstSaleBonus = noteFirstSale(s);
         addOrders(s, now);
-        return pass({ item, earned: item.price + firstSaleBonus });
+        return pass({ item, earned: item.price + firstSaleBonus, firstSaleBonus });
       }
       return pass({ item });
     }
@@ -691,6 +719,7 @@ function applyAction(s, type, payload, now) {
     case 'shipOrder':
       return finishOrder(s, id, now);
     case 'refreshOrders': {
+      if (guideOrderIds.has(id)) return fail('locked');
       s.orders = s.orders.filter((order) => !sameId(order.id, id));
       addOrders(s, now);
       return pass();
@@ -750,6 +779,27 @@ function applyAction(s, type, payload, now) {
       };
       s.lines.push(line);
       return pass({ line });
+    }
+    case 'prepareWorkshopLine': {
+      const intro = getWorkshopIntro(s);
+      if (!intro || intro.line) return fail('locked');
+      if (!intro.printer) return fail('staff');
+      const qty = intro.order.qty - intro.available;
+      if (qty <= 0) return fail('invalid');
+      const result = applyAction(s, 'createLine', { printer: intro.printer.id, model: intro.order.model, material: ore }, now);
+      if (!result.ok) return result;
+      const { line } = result;
+      s.assignments[line.printer] = 'operator';
+      line.orderId = intro.order.id;
+      line.repeat = false;
+      line.queue.push({ model: line.model, material: line.material, color: line.color, qty });
+      return pass({ line });
+    }
+    case 'topUpWorkshopLine': {
+      const intro = getWorkshopIntro(s);
+      const line = intro?.line;
+      if (!line || line.product || line.queue.length || intro.available >= intro.order.qty) return fail('locked');
+      return applyAction(s, 'queue', { id: line.id, model: intro.order.model, material: ore, qty: intro.order.qty - intro.available }, now);
     }
     case 'configureLine':
     case 'queue': {
@@ -1056,7 +1106,9 @@ export function resumeAfterPause(s, elapsedMs, now = Date.now()) {
     s.job.started += elapsed;
     s.job.ends += elapsed;
   }
-  for (const order of s.orders) order.expires += elapsed;
+  for (const order of s.orders) {
+    if (!guideOrderIds.has(order.id)) order.expires += elapsed;
+  }
   for (const line of s.lines) {
     line.started += elapsed;
     line.ends += elapsed;

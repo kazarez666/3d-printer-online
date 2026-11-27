@@ -2,7 +2,7 @@ import { deepEqual, equal, ok } from 'node:assert/strict';
 import { test } from 'node:test';
 import { PRODUCTS } from '../src/products.js';
 import {
-  act, ECONOMY, getCollectionSets, getRoomOffer, initialState, isUnlocked, MATERIALS, migrate, offline,
+  act, ECONOMY, getCollectionSets, getRoomOffer, getWorkshopIntro, initialState, INTRO_ORDERS, isUnlocked, MATERIALS, migrate, offline,
   orderEligible, PRINTERS, printProgress, resumeAfterPause, tick, warehouseCapacity,
 } from '../src/sim.js';
 
@@ -59,6 +59,27 @@ test('starter loop reserves filament, persists the job, completes one item and p
   equal(restored.money, ECONOMY.startingCash - PRINTERS[0].cost + price + ECONOMY.firstSaleBonus);
   equal(act(restored, 'sell', {}, job.ends).code, 'missing');
   equal(restored.stats.printed, 1);
+});
+
+test('the first sale adds one persistent cat order and completing it clears the tutorial offer', () => {
+  const p = player();
+  const { first } = INTRO_ORDERS;
+  p.run('buyPrinter', { tier: 1 });
+  ok(!p.s.orders.some((order) => order.id === first.id));
+  p.print('cat');
+  p.run('sell');
+  equal(p.s.orders[0].id, first.id);
+  equal(p.s.orders[0].qty, 1);
+  const reload = migrate(JSON.stringify(p.s), p.time() + 12 * 86400000);
+  tick(reload, reload.lastSeen + 12 * 86400000);
+  equal(reload.orders.filter((order) => order.id === first.id).length, 1);
+  p.print('cat');
+  const before = p.s.money;
+  p.run('shipOrder', { id: first.id });
+  equal(p.s.money, before + first.pay);
+  equal(p.s.completed, null);
+  equal(act(p.s, 'shipOrder', { id: first.id }, p.time()).code, 'missing');
+  ok(!p.s.orders.some((order) => order.id === first.id));
 });
 
 test('print modes, new filaments and the emergency PLA spool change material and quality correctly', () => {
@@ -194,6 +215,38 @@ test('production queue waits for an operator and stock, then travels through eve
   equal(p.s.inventory.length, 2);
   ok(p.s.inventory.every((item) => item.model === 'duck'));
   equal(p.s.stock.pla, MATERIALS[0].grams - 2 * allProducts.get('duck').grams);
+});
+
+test('the guided workshop batch uses a real operator, queue, stock and one shipment', () => {
+  const p = player();
+  enterWorkshop(p);
+  const { workshop } = INTRO_ORDERS;
+  const original = getWorkshopIntro(p.s);
+  equal(original.order.id, workshop.id);
+  equal(act(p.s, 'prepareWorkshopLine', {}, p.time()).code, 'staff');
+  p.run('hire', { id: 'operator' });
+  const { line } = p.run('prepareWorkshopLine');
+  equal(line.repeat, false);
+  equal(line.queue[0].qty, 3);
+  equal(p.s.assignments[line.printer], 'operator');
+  equal(act(p.s, 'prepareWorkshopLine', {}, p.time()).code, 'locked');
+  p.s.stock.pla = 0;
+  p.run('toggleLine', { id: line.id });
+  p.advance(1);
+  equal(line.blocked, 'materials');
+  p.run('buyMaterial', { id: 'pla' });
+  p.advance(60_000);
+  equal(line.produced, 3);
+  equal(getWorkshopIntro(p.s).available, 3);
+  const restored = migrate(JSON.stringify(p.s), p.time());
+  equal(getWorkshopIntro(restored).line.id, line.id);
+  const before = restored.money;
+  const result = act(restored, 'shipOrder', { id: workshop.id }, p.time());
+  ok(result.ok);
+  equal(restored.money, before + workshop.pay + ECONOMY.firstSaleBonus);
+  equal(restored.stats.shipped, 3);
+  equal(getWorkshopIntro(restored), null);
+  equal(getWorkshopIntro(migrate(JSON.stringify(restored), p.time())), null);
 });
 
 test('managers can resupply lines, offline progress uses real simulation and bonus is idempotent', () => {

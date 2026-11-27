@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { act, initialState, INTRO_ORDERS } from '../src/sim.js';
+
+const baseURL = process.argv[2] ?? 'http://localhost:4173';
+const key = '3d-printer-tycoon-v1';
+const browser = await chromium.launch({
+  executablePath: process.env.TYCOON_CHROMIUM,
+  args: ['--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader'],
+});
+
+async function open(options, fixture) {
+  const context = await browser.newContext(options);
+  if (fixture) {
+    await context.addInitScript(({ key, fixture }) => {
+      if (sessionStorage.getItem('fixture')) return;
+      localStorage.setItem(key, JSON.stringify(fixture));
+      sessionStorage.setItem('fixture', '1');
+    }, { key, fixture });
+  }
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', event => { if (event.type() === 'error') errors.push(event.text()); });
+  await page.clock.install();
+  await page.goto(baseURL);
+  await page.locator('#workshop-canvas').waitFor();
+  assert.equal(await page.locator('#renderer-fallback').isVisible(), false);
+  return { page, context, errors };
+}
+
+const action = (page, name) => page.locator(`[data-action="${name}"]:visible`).first();
+const read = page => page.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
+
+try {
+  const mobile = await open({ viewport: { width: 360, height: 640 }, locale: 'ru-RU', isMobile: true, hasTouch: true });
+  const phone = mobile.page;
+  await action(phone, 'buyPrinter').tap();
+  await action(phone, 'print').tap();
+  await phone.clock.fastForward(10_000);
+  await action(phone, 'sell').tap();
+  await phone.locator('.first-order-link').tap();
+  await phone.locator(`[data-manage="printOrder"][data-id="${INTRO_ORDERS.first.id}"]`).tap();
+  await action(phone, 'print').tap();
+  await phone.clock.fastForward(10_000);
+  await action(phone, 'shipOrder').tap();
+  assert.equal((await read(phone)).stats.orders, 1);
+  assert.equal(await phone.locator('.first-order-link').count(), 0);
+  await phone.reload();
+  await action(phone, 'print').waitFor();
+  assert.ok(!(await read(phone)).orders.some(order => order.id === INTRO_ORDERS.first.id));
+  assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth), 360);
+  assert.deepEqual(mobile.errors, []);
+  await mobile.context.close();
+  console.log('PASS phone: sale → first order → print → ship → restore save');
+
+  const now = Date.now();
+  const fixture = initialState(now);
+  fixture.money = 60_000;
+  fixture.reputation = 20;
+  fixture.stock.pla = 0;
+  for (let tier = 1; tier <= 5; tier++) assert.ok(act(fixture, 'buyPrinter', { tier }, now).ok);
+  fixture.version = 2;
+  delete fixture.workshopIntroDone;
+  const desktop = await open({ viewport: { width: 1280, height: 720 }, locale: 'en-US' }, fixture);
+  const page = desktop.page;
+  const guide = page.locator('[data-workshop-guide]');
+  await action(page, 'upgradeRoom').click();
+  await guide.getByRole('button', { name: /Hire operator/ }).click();
+  await guide.getByRole('button', { name: 'Prepare batch' }).click();
+  await guide.getByRole('button', { name: 'Start line' }).click();
+  await guide.getByRole('button', { name: 'Buy PLA' }).click();
+  await page.clock.fastForward(60_000);
+  await guide.getByRole('button', { name: 'Ship batch' }).click();
+  const saved = await read(page);
+  assert.equal(saved.stage, 1);
+  assert.equal(saved.stats.auto, 3);
+  assert.equal(saved.stats.shipped, 3);
+  assert.equal(saved.workshopIntroDone, true);
+  assert.equal(await guide.count(), 0);
+  assert.deepEqual(desktop.errors, []);
+  await desktop.context.close();
+  console.log('PASS desktop: migrate 0.1 save → move → hire → prepare → start → buy PLA → ship');
+} finally {
+  await browser.close();
+}

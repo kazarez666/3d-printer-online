@@ -9,13 +9,14 @@ import '@fontsource/inter/latin-700.css'
 import '@fontsource/barlow-condensed/latin-700.css'
 import './style.css'
 import { ECONOMY } from './economy.js'
-import { initialState, migrate, tick, act, offline, printProgress, resumeAfterPause, isUnlocked, getRoomOffer } from './sim.js'
+import { INTRO_ORDERS, initialState, migrate, tick, act, offline, printProgress, resumeAfterPause, isUnlocked, getRoomOffer } from './sim.js'
 import { createScene } from './scene.js'
 import { createPlatform } from './platform.js'
 import { createAudio } from './audio.js'
 import { icon, escape, thumbnail, navEntries, sectionCopy, actionError } from './ui.js'
 import { quickCatalogue, fullCatalogue, materialShop, printerShop, printPanel, sceneHud, stageFor, productFor, productName } from './dashboard.js'
-import { renderManagement, handleManagementClick, handleManagementChange, handleManagementDrag } from './management.js'
+import { renderManagement, handleManagementClick, handleManagementChange, handleManagementDrag, productionBlockLabel } from './management.js'
+import { version } from '../package.json'
 
 const saveKey = '3d-printer-tycoon-v1'
 const validLocale = value => value === 'ru' ? 'ru' : 'en'
@@ -109,6 +110,9 @@ const soundFor = {
 function actionSuccess(type, result, payload) {
   if (type === 'buyPrinter') return t('Принтер куплен', 'Printer purchased')
   if (type === 'buyMaterial') return t('Катушка на складе', 'Spool in stock')
+  if (type === 'sell' && result.firstSaleBonus && state.orders.some(order => order.id === INTRO_ORDERS.first.id)) {
+    return t('Изделие продано. Появился первый заказ!', 'Print sold. Your first order is available!')
+  }
   if (type === 'sell') return t('Изделие продано', 'Print sold')
   if (type === 'collect') return t('Изделие на полке', 'Print added to the shelf')
   if (type === 'take') return t('Изделие на складе', 'Print moved to storage')
@@ -131,7 +135,7 @@ function run(type, payload = {}) {
   }
   audio.play(soundFor[type] || 'click')
   if ((type === 'buyPrinter' || type === 'usePrinter') && screen === 'printers') navigate('print')
-  if (type === 'upgradeRoom') navigate('print')
+  if (type === 'upgradeRoom') navigate(result.stage === 1 ? 'factory' : 'print')
   if (type === 'settings') {
     audio.configure(state.settings)
     if (payload.locale) state.settings.localeManual = true
@@ -148,7 +152,10 @@ function navigate(next) {
   if (!navEntries.some(([id]) => id === next)) return
   if (next === 'factory' && state.stage < 1 || next === 'staff' && state.stage < 1 || next === 'research' && state.stage < 2) return
   customerActions++
-  if (screen !== next) audio.play('click')
+  if (screen !== next) {
+    audio.play('click')
+    window.scrollTo(0, 0)
+  }
   screen = next
   document.querySelector('.workspace-content')?.scrollTo(0, 0)
   draw()
@@ -257,7 +264,18 @@ function renderModal() {
       <button type="button" class="primary" data-action="upgradeRoom">${icon('building',18)} <span>${t('Открыть помещение','Open new workspace')}</span></button></div>`
   } else if (panel === 'offline') {
     title = t('Пока вас не было','While you were away')
-    content = `<div class="modal-expansion"><span class="upgrade-icon">${icon('bolt', 25)}</span><h3>${money(report.earned)}</h3><p>${t('Заработали производственные линии','Earned by your production lines')}</p><dl><dt>${t('Изготовлено','Produced')}</dt><dd>${fmt(report.produced)}</dd><dt>${t('Отправлено','Shipped')}</dt><dd>${fmt(report.shipped)}</dd></dl><button type="button" class="primary" data-ui="close">${icon('check',18)} <span>${t('Продолжить','Continue')}</span></button></div>`
+    const reasons = report.blocked.map(code => escape(productionBlockLabel(code, helpers)))
+    content = `<div class="modal-expansion">
+      <span class="upgrade-icon">${icon('bolt', 25)}</span><h3>${money(report.earned)}</h3><p>${t('Заработали производственные линии','Earned by your production lines')}</p>
+      <dl>
+        <dt>${t('Изготовлено','Produced')}</dt><dd>${fmt(report.produced)}</dd>
+        <dt>${t('Отправлено изделий','Items shipped')}</dt><dd>${fmt(report.shipped)}</dd>
+        <dt>${t('Выполнено заказов','Orders fulfilled')}</dt><dd>${fmt(report.orders)}</dd>
+        <dt>${t('Израсходовано пластика','Filament used')}</dt><dd>${fmt(report.materialUsed)} ${t('г','g')}</dd>
+      </dl>
+      ${reasons.length ? `<div class="offline-blocks"><strong>${t('Что остановило линии','Why lines stopped')}</strong><ul>${reasons.map(reason => `<li>${reason}</li>`).join('')}</ul></div>` : ''}
+      <button type="button" class="primary" data-ui="close">${icon('check',18)} <span>${t('Продолжить','Continue')}</span></button>
+    </div>`
   } else if (panel === 'inspect') {
     root.hidden = false
     renderInto('dialog-layer', `<div class="inspection-label">${close}<div>${icon('archive',20)} <strong>${escape(productName(productFor(inspection.model), t))}</strong></div><span>${t('Качество','Quality')} ${inspection.quality ?? 100}%</span></div>`)
@@ -323,7 +341,7 @@ function draw() {
     ${['print','catalog','collection','orders'].map(sectionButton).join('')}`)
   renderInto('footer', `<div><span class="save-dot ${saveEnabled ? '' : 'save-error'}"></span>${saveEnabled ? t('Прогресс сохраняется','Progress autosaved') : t('Хранилище недоступно','Storage unavailable')}</div>
     <div class="footer-stats">${icon('layers', 14)} ${t('Напечатано','Printed')} <b>${fmt(state.stats.printed)}</b><span></span>${icon('archive', 14)} ${t('В коллекции','Collected')} <b>${state.collection.length}</b></div>
-    ${state.tier && platform.rewardedAvailable?.() ? `<button type="button" class="text-button ad-bonus" data-ui="reward">${icon('bolt',14)} ${t(`Видео +${ECONOMY.rewardMaterialGrams} г PLA`, `Video +${ECONOMY.rewardMaterialGrams} g PLA`)}</button>` : `<div class="footer-version">v0.1.0</div>`}`)
+    ${state.tier && platform.rewardedAvailable?.() ? `<button type="button" class="text-button ad-bonus" data-ui="reward">${icon('bolt',14)} ${t(`Видео +${ECONOMY.rewardMaterialGrams} г PLA`, `Video +${ECONOMY.rewardMaterialGrams} g PLA`)}</button>` : `<div class="footer-version">v${version}</div>`}`)
   renderModal()
   refreshFrame()
   requestAnimationFrame(() => scene?.resize())
@@ -542,7 +560,12 @@ window.setInterval(() => {
 }, 120)
 window.setInterval(() => save(true), 10_000)
 
-if (report?.earned || report?.produced) panel = 'offline'
+function hasOfflineReport(report) {
+  return report && (report.earned || report.produced || report.shipped || report.materialUsed ||
+    (report.elapsed >= 60_000 && report.blocked.length))
+}
+
+if (hasOfflineReport(report)) panel = 'offline'
 audio.configure(state.settings)
 draw()
 if (!sceneFailed) {
@@ -561,7 +584,7 @@ platform.init().then(({ locale: platformLocale, cloudState }) => {
     if (!saved || cloudTime > localTime) {
       state = migrate(cloudState, Date.now())
       report = offline(state, Date.now())
-      if (report.earned || report.produced) panel = 'offline'
+      if (hasOfflineReport(report)) panel = 'offline'
     }
   }
   if (!state.settings.localeManual && platformLocale) state.settings.locale = validLocale(platformLocale)

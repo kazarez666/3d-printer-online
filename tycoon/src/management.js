@@ -31,6 +31,10 @@ const blockNames = {
     paused: ['Пауза', 'Paused'], queue: ['Очередь пуста', 'Queue empty'],
     inspection: ['Контроль качества занят', 'Quality control at capacity'], shipping: ['Отгрузка занята', 'Dispatch at capacity'], research: ['Требуется исследование', 'Research required'], quality: ['Контроль качества занят', 'Quality control at capacity'],
 };
+
+export function productionBlockLabel(code, h) {
+    return label(blockNames[code], h, ['Линия ожидает ресурсы', 'Line waiting for resources']);
+}
 const orderNames = {
     personal: ['Частный заказ', 'Custom order'], wholesale: ['Оптовый заказ', 'Bulk order'],
     individual: ['Частный заказ', 'Custom order'], custom: ['Частный заказ', 'Custom order'],
@@ -156,7 +160,13 @@ function orderCard(order, s, h) {
     const stocked = simulation.orderEligible(s, order).length;
     const available = Math.min(qty, stocked);
     const completed = available >= qty;
-    return `<article class="mg-order"><div class="mg-order-visual">${h.thumbnail(order.model, name, order.color)}</div><div class="mg-order-body"><div class="mg-meta"><span class="mg-chip">${label(orderNames[order.kind], h)}</span>${order.expires ? `<span>${icon(h, 'clock')}${esc(minutesUntil(order.expires, h))}</span>` : ''}</div><h3>${esc(name)} <small>×${h.fmt(qty)}</small></h3><div class="mg-order-spec">${h.t('Качество', 'Quality')} ≥ ${h.fmt(order.minQuality || 0)}%${order.color != null ? ` <span class="mg-color" style="--swatch:${countColor(order.color)}" role="img" aria-label="${h.t('Цвет заказа', 'Order color')}"></span>` : ''}</div><div class="mg-numerator"><span>${h.t('Готово к отправке', 'Ready to ship')}</span><strong>${h.fmt(available)} / ${h.fmt(qty)}</strong></div>${meter(available, qty, h.t('Готовность поставки', 'Fulfillment progress'))}</div><div class="mg-order-actions"><strong>${h.money(order.pay)}</strong>${completed ? simButton('shipOrder', `${icon(h, 'truck')}${h.t('Отправить', 'Ship order')}`, { id: order.id }, { primary: true }) : manageButton('printOrder', `${icon(h, 'printer')}${h.t('Выбрать модель', 'Select model')}`, { id: order.id }, { disabled: Boolean(s.job || s.completed) })}</div></article>`;
+    const first = order.id === simulation.INTRO_ORDERS.first.id;
+    const workshop = order.id === simulation.INTRO_ORDERS.workshop.id;
+    const kind = first ? h.t('Первый заказ', 'First order') : workshop ? h.t('Первая партия', 'First batch') : label(orderNames[order.kind], h);
+    let progressAction = manageButton('printOrder', `${icon(h, 'printer')}${h.t('Выбрать модель', 'Select model')}`, { id: order.id }, { disabled: Boolean(s.job || s.completed) });
+    if (workshop) progressAction = manageButton('go', h.t('К линии', 'Go to production'), { page: 'factory' });
+    if (completed) progressAction = simButton('shipOrder', `${icon(h, 'truck')}${h.t('Отправить', 'Ship order')}`, { id: order.id }, { primary: true });
+    return `<article class="mg-order"><div class="mg-order-visual">${h.thumbnail(order.model, name, order.color)}</div><div class="mg-order-body"><div class="mg-meta"><span class="mg-chip">${kind}</span>${order.expires && !first && !workshop ? `<span>${icon(h, 'clock')}${esc(minutesUntil(order.expires, h))}</span>` : ''}</div><h3>${esc(name)} <small>×${h.fmt(qty)}</small></h3><div class="mg-order-spec">${h.t('Качество', 'Quality')} ≥ ${h.fmt(order.minQuality || 0)}%${order.color != null ? ` <span class="mg-color" style="--swatch:${countColor(order.color)}" role="img" aria-label="${h.t('Цвет заказа', 'Order color')}"></span>` : ''}</div><div class="mg-numerator"><span>${h.t('Готово к отправке', 'Ready to ship')}</span><strong>${h.fmt(available)} / ${h.fmt(qty)}</strong></div>${meter(available, qty, h.t('Готовность поставки', 'Fulfillment progress'))}</div><div class="mg-order-actions"><strong>${h.money(order.pay)}</strong>${progressAction}</div></article>`;
 }
 
 function warehouseView(s, h) {
@@ -200,9 +210,47 @@ function factoryView(s, h) {
     const upgrades = roomOffer(s, h);
     if (s.stage === 0) return `${upgrades}${blank(h, 'building', h.t('Сначала откройте мастерскую', 'Open a workshop first'), h.t('В мастерской появятся рабочие места, штат и автоматические очереди печати.', 'A workshop unlocks workstations, a team, and automatic print queues.'))}`;
     const activity = simulation.getProduction(s);
-    return `<div class="mg-stat-row">${stat(h, 'printer', `${activity.running || 0} / ${s.lines.length}`, h.t('Работает линий', 'Lines active'))}${stat(h, 'bolt', `${h.fmt(Math.round((activity.rate || 0) * 10) / 10)} ${h.t('шт/мин', 'pcs/min')}`, h.t('Производительность', 'Throughput'))}${stat(h, 'package', h.fmt(activity.waiting || 0), h.t('В обработке', 'Work in process'))}${stat(h, 'coin', h.money(activity.profit || 0), h.t('Прибыль за минуту', 'Profit per minute'))}</div>
+    return `${workshopIntro(s, h)}<div class="mg-stat-row">${stat(h, 'printer', `${activity.running || 0} / ${s.lines.length}`, h.t('Работает линий', 'Lines active'))}${stat(h, 'bolt', `${h.fmt(Math.round((activity.rate || 0) * 10) / 10)} ${h.t('шт/мин', 'pcs/min')}`, h.t('Производительность', 'Throughput'))}${stat(h, 'package', h.fmt(activity.waiting || 0), h.t('В обработке', 'Work in process'))}${stat(h, 'coin', h.money(activity.profit || 0), h.t('Прибыль за минуту', 'Profit per minute'))}</div>
         <div class="mg-tabs" aria-label="${h.t('Управление производством', 'Production management')}">${manageButton('factoryTab', `${icon(h, 'grid')}${h.t('План цеха', 'Floor plan')}`, { tab: 'floor' }, { active: state.factoryTab === 'floor' })}${manageButton('factoryTab', `${icon(h, 'layers')}${h.t('Серийные линии', 'Production lines')}`, { tab: 'lines' }, { active: state.factoryTab === 'lines' })}</div>
         ${state.factoryTab === 'lines' ? linesView(s, h) : floorView(s, stage, h)}${upgrades}`;
+}
+
+function workshopIntro(s, h) {
+    const intro = simulation.getWorkshopIntro(s);
+    if (!intro) return '';
+    const { order, line, printer, available } = intro;
+    const operator = simulation.STAFF.find(worker => worker.id === 'operator');
+    let tip;
+    let button = '';
+    if (available >= order.qty) {
+        tip = h.t('Партия готова на складе. Отправьте её покупателю.', 'The batch is ready in storage. Send it to the customer.');
+        button = simButton('shipOrder', h.t('Отправить партию', 'Ship batch'), { id: order.id }, { primary: true });
+    } else if (!line && printer) {
+        tip = h.t('Назначьте оператора на свободный принтер и поставьте утят в очередь.', 'Assign the operator to a free printer and queue the ducklings.');
+        button = simButton('prepareWorkshopLine', h.t('Подготовить партию', 'Prepare batch'), {}, { primary: true });
+    } else if (!s.staff.operator || line?.blocked === 'staff') {
+        tip = h.t('Для работы линии нужен оператор.', 'An operator is needed to run the line.');
+        button = simButton('hire', `${h.t('Нанять оператора', 'Hire operator')} · ${h.money(operator.cost)}`, { id: operator.id }, { primary: true });
+    } else if (!line) {
+        tip = h.t('Для партии нужны свободный принтер и оператор. Их можно выбрать на плане и в разделе персонала.', 'The batch needs a free printer and operator. Check the floor plan and staff panel.');
+        button = manageButton('go', h.t('К персоналу', 'Go to staff'), { page: 'staff' });
+    } else if (!line.product && !line.queue.length) {
+        tip = h.t('В партии не хватает изделий. Добавьте их в очередь.', 'Some pieces are missing. Queue the remaining prints.');
+        button = simButton('topUpWorkshopLine', h.t('Допечатать партию', 'Queue missing prints'), {}, { primary: true });
+    } else if (!line.running) {
+        tip = h.t('Партия в очереди. Запустите линию, чтобы принтер начал работу.', 'The batch is queued. Start the line to begin printing.');
+        button = simButton('toggleLine', h.t('Запустить линию', 'Start line'), { id: line.id }, { primary: true });
+    } else if (line.blocked === 'materials') {
+        tip = productionBlockLabel(line.blocked, h);
+        button = simButton('buyMaterial', h.t('Купить PLA', 'Buy PLA'), { id: 'pla' }, { primary: true });
+    } else if (line.blocked === 'full') {
+        tip = productionBlockLabel(line.blocked, h);
+        button = manageButton('go', h.t('На склад', 'Go to warehouse'), { page: 'warehouse' });
+    } else {
+        tip = line.blocked ? productionBlockLabel(line.blocked, h) : h.t('Линия работает. Готовые утята поступят на склад.', 'The line is running. Finished ducklings will go to storage.');
+    }
+    const title = h.t('Первая автоматическая партия', 'First automated batch');
+    return `<article class="mg-room-offer" data-workshop-guide><div class="mg-room-symbol">${icon(h, 'clipboard')}</div><div class="mg-room-copy"><h3>${title}</h3><p>${esc(tip)}</p><div class="mg-room-reqs"><span>${h.t('Утята на складе', 'Ducklings in storage')} ${Math.min(available, order.qty)} / ${order.qty}</span><span>${h.money(order.pay)}</span></div></div>${button ? `<div class="mg-room-action">${button}</div>` : ''}</article>`;
 }
 
 function floorView(s, stage, h) {
@@ -289,7 +337,7 @@ function lineCard(line, printer, s, h) {
     const config = lineDraft(line, printer, s);
     const queued = (line.queue || []).reduce((count, entry) => count + entry.qty, 0);
     const canManage = (s.staff.manager || 0) > 0 || s.research.includes('logistics');
-    const base = line.blocked ? label(blockNames[line.blocked], h, ['Линия ожидает ресурсы', 'Line waiting for resources']) : label(phaseNames[line.phase], h, ['Ожидание', 'Idle']);
+    const base = line.blocked ? productionBlockLabel(line.blocked, h) : label(phaseNames[line.phase], h, ['Ожидание', 'Idle']);
     const running = Boolean(line.running);
     const progress = Math.max(0, Math.min(1, Number(line.progress) || 0));
     return `<article class="mg-line-card"><div class="mg-subheading"><div>${icon(h, 'printer')}<h3>${h.t('Линия', 'Line')} ${printer.x + 1}.${printer.y + 1} · ${esc(itemName(productsById.get(line.model), h))}</h3><p class="${line.blocked ? 'mg-warning' : ''}">${esc(base)} · ${h.t('Выпущено', 'Produced')} ${h.fmt(line.produced || 0)}</p></div><div class="mg-inline-actions">${simButton('toggleLine', `${icon(h, running ? 'check' : 'play')}${running ? h.t('Пауза', 'Pause') : h.t('Запустить', 'Start')}`, { id: line.id }, { primary: !running })}${simButton('removeLine', icon(h, 'close'), { id: line.id }, { disabled: running || (line.phase !== 'idle' && line.phase != null), title: h.t('Удалить линию', 'Remove line') })}</div></div>
