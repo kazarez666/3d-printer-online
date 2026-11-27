@@ -1,0 +1,15 @@
+const assert=require('node:assert/strict');
+const M=require('./mvp-core.js');
+let n=0;const check=(name,fn)=>{fn();n++;console.log('PASS '+name)};
+check('start, locked model, invalid model',()=>{const s=M.fresh();assert.equal(s.cash,12);assert.equal(M.begin(s,'stego'),false);assert.equal(M.begin(s,'unknown'),false)});
+check('material paid once, no simultaneous jobs',()=>{const s=M.fresh();assert(M.begin(s,'duck'));assert.equal(s.cash,10);assert(!M.begin(s,'duck'));assert.equal(s.cash,10)});
+check('manual sale only after completion, no double sale',()=>{const s=M.fresh();M.begin(s,'duck');assert.equal(M.sell(s),0);M.advance(s,8);assert.equal(s.cash,10);assert.equal(M.sell(s),10);assert.equal(s.cash,20);assert.equal(M.sell(s),0);assert.equal(s.collection.duck,1)});
+check('save and resume in progress',()=>{let s=M.fresh();M.begin(s,'british');M.advance(s,4);s=M.normalize(JSON.parse(JSON.stringify(s)));assert.equal(s.job.elapsed,4);assert.equal(s.cash,9);M.advance(s,6);assert(M.ready(s));assert.equal(M.sell(s),15)});
+check('completed item persists without paying twice',()=>{let s=M.fresh();M.begin(s,'duck');M.advance(s,8);s=M.normalize(JSON.parse(JSON.stringify(s)));assert(M.ready(s));assert.equal(M.sell(s),10)});
+check('speed, quality, material upgrades',()=>{const s=M.fresh();s.cash=100;const t=M.toy('para'),q=M.quote(s,t);assert(M.buy(s,'speed'));assert(M.buy(s,'quality'));assert(M.buy(s,'material'));const b=M.quote(s,t);assert(b.seconds<q.seconds&&b.payout>q.payout&&b.cost<q.cost)});
+check('upgrade limits, insufficient cash, active job',()=>{const s=M.fresh();assert(!M.buy(s,'speed'));s.cash=1000;for(let i=0;i<3;i++)assert(M.buy(s,'speed'));assert(!M.buy(s,'speed'));M.begin(s,'duck');assert(!M.buy(s,'quality'))});
+check('unlock and next printer',()=>{const s=M.fresh();s.cash=120;assert(!M.buyPrinter(s));s.sold=3;assert(M.available(s,M.toy('siamese')));s.sold=6;assert(M.available(s,M.toy('stego')));const t=M.toy('duck'),q=M.quote(s,t);assert(M.buyPrinter(s));assert.equal(s.cash,0);assert(M.quote(s,t).seconds<q.seconds);assert(!M.buyPrinter(s))});
+check('refund on asset failure once',()=>{const s=M.fresh();M.begin(s,'duck');assert(M.cancel(s));assert(!M.cancel(s));assert.equal(s.cash,12)});
+check('bad save sanitized',()=>{const s=M.normalize({schema:1,cash:-100,up:{speed:999},job:{id:'nope'}});assert.equal(s.cash,0);assert.equal(s.up.speed,3);assert.equal(s.job,null)});
+check('triangle slicing',()=>{const p=M.intersect([0,0,0],[2,2,0],[0,2,2],1);assert.deepEqual(p,[[1,1,0],[0,1,1]]);assert.equal(M.intersect([0,0,0],[2,2,0],[0,2,2],3),null)});
+console.log(n+' tests passed');
