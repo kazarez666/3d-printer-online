@@ -3,7 +3,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const el={scene:$('scene'),cash:$('cash'),sold:$('sold'),catalog:$('catalog'),upgrades:$('upgrades'),goal:$('goal'),button:$('action'),status:$('status'),progress:$('progress'),percent:$('percent'),details:$('details'),toast:$('toast'),storage:$('storage'),reset:$('reset'),printer:$('printer')};
-let s=MVP.fresh(),storageOK=true,loading=false,model=null,sections=[],modelHeight=0,saveClock=0,last=performance.now(),toastTimer=0,layerShown=-1,displayMode='';
+let s=MVP.fresh(),storageOK=true,loading=false,model=null,sections=[],modelHeight=0,saveClock=0,last=performance.now(),toastTimer=0,layerShown=-1,previousSegment=-1;
 try{s=MVP.normalize(JSON.parse(localStorage.getItem(MVP.key)||'null'))}catch(e){storageOK=false;}
 function persist(){try{localStorage.setItem(MVP.key,JSON.stringify(s));storageOK=true;}catch(e){storageOK=false;}el.storage.textContent=storageOK?'Прогресс сохраняется автоматически':'Сохранение недоступно в этом браузере';}
 function notify(t){el.toast.textContent=t;el.toast.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.toast.classList.remove('show'),2100);}
@@ -90,7 +90,7 @@ const point=i=>{v.fromBufferAttribute(pos,index?index.getX(i):i).applyMatrix4(o.
 for(let i=0;i<triangles;i++){const a=point(i*3),b=point(i*3+1),c=point(i*3+2),lo=Math.max(0,Math.ceil(Math.min(a[1],b[1],c[1])/h-.5)),hi=Math.min(count-1,Math.floor(Math.max(a[1],b[1],c[1])/h-.5));for(let k=lo;k<=hi;k++){const seg=MVP.intersect(a,b,c,(k+.5)*h);if(seg)buckets[k].push(seg);}}
 });return buckets.map(orderSegments);
 }
-function setupTrace(layer){layerShown=layer;const segs=sections[layer];traceBuffer=new Float32Array(Math.max(6,segs.length*6));traceGeo.setAttribute('position',new T.BufferAttribute(traceBuffer,3));let i=0;for(const seg of segs)for(const p of seg)for(const n of p)traceBuffer[i++]=n;traceGeo.setDrawRange(0,0);trace.visible=segs.length>0;}
+function setupTrace(layer){layerShown=layer;previousSegment=-1;traceGeo.dispose();const segs=sections[layer];traceBuffer=new Float32Array(Math.max(6,segs.length*6));traceGeo.setAttribute('position',new T.BufferAttribute(traceBuffer,3));let i=0;for(const seg of segs)for(const p of seg)for(const n of p)traceBuffer[i++]=n;traceGeo.setDrawRange(0,0);trace.visible=segs.length>0;}
 function setPose(x,y,z){head.position.set(x,y+.35,0);gantry.position.y=y+.35;carriage.position.z=NOZZLE_Z-z;filamentPath();}
 function home(){setPose(1.12,2.35,NOZZLE_Z);}
 function showPrint(p){
@@ -98,7 +98,7 @@ root.rotation.y=0;const total=MVP.layerCount,step=Math.min(total-1,Math.floor(p*
 clip.constant=BED+modelHeight*step/total;
 if(layerShown!==step)setupTrace(step);
 if(segs.length){const j=Math.min(segs.length-1,Math.floor(part*segs.length)),f=Math.min(1,part*segs.length-j),a=segs[j][0],b=segs[j][1],x=a[0]+(b[0]-a[0])*f,z=a[2]+(b[2]-a[2])*f;
-const end=j*6+3;traceBuffer[end]=x;traceBuffer[end+1]=a[1];traceBuffer[end+2]=z;if(j>0){const p=segs[j-1][1],k=(j-1)*6+3;traceBuffer[k]=p[0];traceBuffer[k+1]=p[1];traceBuffer[k+2]=p[2];}traceGeo.attributes.position.needsUpdate=true;traceGeo.setDrawRange(0,(j+1)*2);setPose(x,BED+a[1],z);
+const end=j*6+3;traceBuffer[end]=x;traceBuffer[end+1]=a[1];traceBuffer[end+2]=z;if(previousSegment>=0&&previousSegment!==j){const p=segs[previousSegment][1],k=previousSegment*6+3;traceBuffer[k]=p[0];traceBuffer[k+1]=p[1];traceBuffer[k+2]=p[2];}previousSegment=j;traceGeo.attributes.position.needsUpdate=true;traceGeo.setDrawRange(0,(j+1)*2);setPose(x,BED+a[1],z);
 }else{trace.visible=false;setPose(0,BED+modelHeight*(step+.5)/total,NOZZLE_Z);}
 }
 function showReady(){clip.constant=BED+modelHeight+5;trace.visible=false;home();winLight.intensity=1.1;}
@@ -118,7 +118,7 @@ function updateProgress(){const p=s.job?Math.min(1,s.job.elapsed/s.job.seconds):
 async function start(restore=false){
 if(loading)return;const t=MVP.toy(restore?s.job?.id:s.selected);if(!t||(!restore&&(s.job||s.cash<MVP.quote(s,t).cost)))return;
 loading=true;render();let raw=null;
-try{raw=await new Promise((res,rej)=>loader.load(t.src,res,undefined,rej));clearModel();model=prepare(raw,t);root.add(model);root.updateMatrixWorld(true);sections=sliceMesh(model);if(!sections.some(a=>a.length))throw Error('No printable cross-sections');
+try{raw=await new Promise((res,rej)=>loader.load(t.src,res,undefined,rej));clearModel();model=prepare(raw,t);root.add(model);scene.updateMatrixWorld(true);plastic.color.setHex(t.color);filament.material.color.setHex(t.color);sections=sliceMesh(model);if(!sections.some(a=>a.length))throw Error('No printable cross-sections');
 if(!restore&&!MVP.begin(s,t.id))throw Error('Cannot start job');persist();if(MVP.ready(s))showReady();else showPrint(s.job.elapsed/s.job.seconds);
 }catch(e){console.error(e);if(restore||s.job)MVP.cancel(s);if(raw&&!model){raw.traverse(o=>{if(o.isMesh){o.geometry.dispose();for(const m of Array.isArray(o.material)?o.material:[o.material])m?.dispose();}});}clearModel();home();persist();notify('Не удалось подготовить модель. Оплата возвращена, если была списана.');}
 finally{loading=false;last=performance.now();render();}
@@ -128,10 +128,10 @@ const orbit={yaw:.53,pitch:.28,dist:8.4};let width=1,height=1;
 function cameraUpdate(){const cp=Math.cos(orbit.pitch),d=orbit.dist;camera.position.set(Math.sin(orbit.yaw)*cp*d,1.55+Math.sin(orbit.pitch)*d,Math.cos(orbit.yaw)*cp*d);camera.lookAt(0,1.55,0);}
 function resetCamera(){orbit.yaw=.53;orbit.pitch=.28;orbit.dist=Math.max(7.4,Math.min(13,7.8/Math.min(1,width/height)));cameraUpdate();}
 function resize(){width=Math.max(1,el.scene.clientWidth);height=Math.max(1,el.scene.clientHeight);camera.aspect=width/height;camera.updateProjectionMatrix();renderer.setSize(width,height,false);resetCamera();}
-new ResizeObserver(resize).observe(el.scene);resize();el.reset.onclick=resetCamera;
-const canvas=renderer.domElement,points=new Map();canvas.style.touchAction='none';
+if(window.ResizeObserver)new ResizeObserver(resize).observe(el.scene);else addEventListener('resize',resize);resize();el.reset.onclick=resetCamera;
+const canvas=renderer.domElement,points=new Map();canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();persist();el.status.textContent='Графический контекст потерян. Перезагрузите страницу.';el.button.disabled=true;});canvas.style.touchAction='none';
 canvas.addEventListener('pointerdown',e=>{points.set(e.pointerId,[e.clientX,e.clientY]);canvas.setPointerCapture(e.pointerId);});
-canvas.addEventListener('pointermove',e=>{if(!points.has(e.pointerId))return;const old=points.get(e.pointerId),others=[...points.entries()].filter(([id])=>id!==e.pointerId);points.set(e.pointerId,[e.clientX,e.clientY]);if(others.length){const p=others[0][1],a=Math.hypot(old[0]-p[0],old[1]-p[1]),b=Math.hypot(e.clientX-p[0],e.clientY-p[1]);if(b>4)orbit.dist*=a/b;}else{orbit.yaw-=(e.clientX-old[0])*.008;orbit.pitch=Math.max(.08,Math.min(.95,orbit.pitch+(e.clientY-old[1])*.006));}orbit.dist=Math.max(4.5,Math.min(15,orbit.dist));cameraUpdate();});
+canvas.addEventListener('pointermove',e=>{if(!points.has(e.pointerId))return;const old=points.get(e.pointerId),others=[...points.entries()].filter(([id])=>id!==e.pointerId);points.set(e.pointerId,[e.clientX,e.clientY]);if(others.length){const p=others[0][1],a=Math.hypot(old[0]-p[0],old[1]-p[1]),b=Math.hypot(e.clientX-p[0],e.clientY-p[1]);if(b>4)orbit.dist*=a/b;}else{orbit.yaw=Math.max(-1.15,Math.min(1.15,orbit.yaw-(e.clientX-old[0])*.008));orbit.pitch=Math.max(.08,Math.min(.95,orbit.pitch+(e.clientY-old[1])*.006));}orbit.dist=Math.max(4.5,Math.min(15,orbit.dist));cameraUpdate();});
 for(const event of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(event,e=>points.delete(e.pointerId));
 canvas.addEventListener('wheel',e=>{e.preventDefault();orbit.dist=Math.max(4.5,Math.min(15,orbit.dist+e.deltaY*.009));cameraUpdate();},{passive:false});
 addEventListener('pagehide',persist);document.addEventListener('visibilitychange',()=>{persist();last=performance.now();});
