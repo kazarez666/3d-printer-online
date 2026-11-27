@@ -9,22 +9,27 @@ export const ECONOMY = {
 
 export const FINISHES = [
   { id: 'standard', ru: 'Обычная', en: 'Standard', rarity: 'common', premium: 0 },
-  { id: 'pearl', ru: 'Перламутр', en: 'Pearlescent', rarity: 'uncommon', premium: 0.02 },
-  { id: 'crystal', ru: 'Кристалл', en: 'Crystal', rarity: 'rare', premium: 0.06 },
-  { id: 'chameleon', ru: 'Хамелеон', en: 'Chameleon', rarity: 'epic', premium: 0.12 },
-  { id: 'gilded', ru: 'Позолота', en: 'Gilded', rarity: 'legendary', premium: 0.24 },
+  { id: 'pearl', ru: 'Перламутр', en: 'Pearlescent', rarity: 'uncommon', premium: 0.05 },
+  { id: 'crystal', ru: 'Кристалл', en: 'Crystal', rarity: 'rare', premium: 0.20 },
+  { id: 'chameleon', ru: 'Хамелеон', en: 'Chameleon', rarity: 'epic', premium: 0.60 },
+  { id: 'gilded', ru: 'Позолота', en: 'Gilded', rarity: 'legendary', premium: 2 },
 ];
 
 const finishWeights = {
-  fast: [78, 16, 5, 0.8, 0.2],
-  standard: [65, 22, 9, 3, 1],
-  fine: [55, 25, 13, 5, 2],
+  fast: [74, 16, 7, 2, 1],
+  standard: [62, 22, 9, 4, 3],
+  fine: [52, 24, 13, 6, 5],
 };
 
 const finishesById = new Map(FINISHES.map(finish => [finish.id, finish]));
 
 export function finishFor(id) {
   return finishesById.get(id) ?? FINISHES[0];
+}
+
+export function salePrice(product, material, quality, finishId) {
+  const base = Math.round(product.price * (0.52 + quality / 151) * (1 + material.quality * 0.012));
+  return Math.round(base * (1 + finishFor(finishId).premium));
 }
 
 export function finishOdds(mode) {

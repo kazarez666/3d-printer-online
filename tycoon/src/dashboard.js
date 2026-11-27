@@ -119,13 +119,24 @@ export function materialShop(state, h) {
 }
 
 const modes = [['fast','Быстро','Fast'], ['standard','Стандарт','Standard'], ['fine','Точно','Fine']]
+const multiplierFormats = {
+  ru: new Intl.NumberFormat('ru', { maximumFractionDigits: 2 }),
+  en: new Intl.NumberFormat('en', { maximumFractionDigits: 2 })
+}
+
+function formatMultiplier(finish, t) {
+  return `×${multiplierFormats[t('ru', 'en')].format(1 + finish.premium)}`
+}
 
 function describeFinishOdds(mode, h) {
   const { t, fmt } = h
   return `<details class="finish-odds">
     <summary>${t('Шансы отделки','Finish odds')}</summary>
-    <dl>${finishOdds(mode).map(finish => `<dt class="rarity-${finish.rarity}">${t(finish.ru, finish.en)}</dt><dd>${fmt(finish.chance)}%</dd>`).join('')}</dl>
-    <p>${t('Отделка выпадает при ручной печати. Надбавка к свободной продаже до 24%.', 'Finishes are rolled on manual prints. Up to 24% extra on an open sale.')}</p>
+    <table>
+      <thead><tr><th scope="col">${t('Отделка', 'Finish')}</th><th scope="col">${t('Шанс', 'Odds')}</th><th scope="col">${t('Продажа', 'Sale')}</th></tr></thead>
+      <tbody>${finishOdds(mode).map(finish => `<tr><th scope="row" class="rarity-${finish.rarity}">${t(finish.ru, finish.en)}</th><td>${fmt(finish.chance)}%</td><td>${formatMultiplier(finish, t)}</td></tr>`).join('')}</tbody>
+    </table>
+    <p>${t('Отделка выпадает при ручной печати. Множитель действует при свободной продаже.', 'Finishes are rolled on manual prints. Multipliers apply to open sales.')}</p>
   </details>`
 }
 
@@ -158,7 +169,7 @@ export function printPanel(state, h) {
         <div class="selected-object-art">${thumbnail(product.id, '', color)}</div>
         <div class="selected-object-copy"><strong>${escape(productName(product, t))}</strong><span class="rarity-text"><i></i> ${itemRarity(ready?.rarity || product.rarity, t)}</span>
         <div class="selected-object-spec"><span>${icon('timer', 14)} ${shownSeconds} ${t('с','s')}</span><span>${icon('spool',14)} ${grams} ${t('г','g')}</span></div>
-        ${ready ? `<span data-print-finish="${finish.id}" class="print-finish rarity-${finish.rarity}">${icon('sparkles', 13)} ${t(finish.ru, finish.en)}${finish.premium ? ` · +${Math.round(finish.premium * 100)}%` : ''}</span>` : ''}
+        ${ready ? `<span data-print-finish="${finish.id}" class="print-finish rarity-${finish.rarity}">${icon('sparkles', 13)} ${t(finish.ru, finish.en)}${finish.premium ? ` · ${formatMultiplier(finish, t)}` : ''}</span>` : ''}
         </div>
       </div>
       <div class="field-heading material-heading"><span>${t('Материал', 'Material')}</span><button class="text-button" data-nav="materials" type="button">${t('Магазин','Shop')} ${icon('chevron',15)}</button></div>

@@ -1,5 +1,5 @@
 import { PRODUCTS } from './products.js';
-import { ACHIEVEMENTS, ECONOMY, EQUIPMENT, FINISHES, MATERIALS, PRINTERS, PRINT_MODES, RESEARCH, STAFF, STAGES, finishFor, rollFinish } from './economy.js';
+import { ACHIEVEMENTS, ECONOMY, EQUIPMENT, FINISHES, MATERIALS, PRINTERS, PRINT_MODES, RESEARCH, STAFF, STAGES, finishFor, rollFinish, salePrice } from './economy.js';
 
 export { ACHIEVEMENTS, ECONOMY, EQUIPMENT, MATERIALS, PRINTERS, PRINT_MODES, RESEARCH, STAFF, STAGES };
 
@@ -81,15 +81,18 @@ export function initialState(now = Date.now()) {
 function itemFrom(raw) {
   if (!raw || !products.has(raw.model) || raw.id == null) return null;
   const product = products.get(raw.model);
+  const material = materials.get(raw.material) ?? materials.get(ore);
+  const quality = integer(raw.quality, 1, 100, 76);
+  const finish = finishFor(raw.finish);
   return {
     id: String(raw.id),
     model: product.id,
-    material: materials.has(raw.material) ? raw.material : ore,
+    material: material.id,
     color: integer(raw.color, 0, 0xffffff, defaultColor),
-    quality: integer(raw.quality, 1, 100, 76),
+    quality,
     rarity: product.rarity,
-    finish: finishFor(raw.finish).id,
-    price: integer(raw.price, 1, 10000000, product.price),
+    finish: finish.id,
+    price: salePrice(product, material, quality, finish.id),
     ...(Number.isInteger(raw.slot) && raw.slot >= -1 ? { slot: Math.min(raw.slot, 71) } : {}),
   };
 }
@@ -346,7 +349,7 @@ function makeItem(s, model, materialId, color, tier, mode, automated = false, fi
   const material = materials.get(materialId);
   const quality = getQuality(s, product, material, tier, PRINT_MODES[mode], automated);
   const finish = finishFor(finishId);
-  const price = Math.round(product.price * (0.52 + quality / 151) * (1 + material.quality * 0.012) * (1 + finish.premium));
+  const price = salePrice(product, material, quality, finish.id);
   return { id: nextId(s, 'item'), model, material: materialId, color, quality, rarity: product.rarity, price, finish: finish.id };
 }
 

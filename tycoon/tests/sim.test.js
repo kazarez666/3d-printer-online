@@ -134,7 +134,7 @@ test('collection tracks distinct 3D items and preserves a reassigned or hidden s
   ok(getCollectionSets(p.s).some((category) => category.id === 'cats' && category.count === 1));
 });
 
-test('finish odds match the displayed weights and fine mode doubles the standard gilded chance', () => {
+test('finish odds match the displayed weights and more precise modes raise the gilded chance', () => {
   for (const mode of ['fast', 'standard', 'fine']) {
     const counts = new Map(FINISHES.map(finish => [finish.id, 0]));
     for (let index = 0; index < 1000; index++) {
@@ -143,7 +143,7 @@ test('finish odds match the displayed weights and fine mode doubles the standard
     }
     deepEqual([...counts.values()], finishOdds(mode).map(finish => finish.chance * 10));
   }
-  equal(finishOdds('fine').at(-1).chance, 2 * finishOdds('standard').at(-1).chance);
+  deepEqual(['fast', 'standard', 'fine'].map(mode => finishOdds(mode).at(-1).chance), [1, 3, 5]);
 });
 
 test('a rolled finish survives reload and upgrades the print without duplicating model progress', (t) => {
@@ -162,13 +162,17 @@ test('a rolled finish survives reload and upgrades the print without duplicating
   equal(save.completed.finish, 'gilded');
   equal(save.completed.quality, usual.quality);
   equal(save.completed.color, usual.color);
-  ok(save.completed.price > usual.price);
+  equal(save.completed.price, 3 * usual.price);
   const previousReputation = save.reputation;
   ok(act(save, 'collect', {}, job.ends).ok);
   equal(save.reputation, previousReputation);
   equal(save.stats.collected, 1);
   equal(getCollectionSets(save).find(set => set.id === 'cats').count, 1);
-  deepEqual(migrate(save, job.ends).collection.map(item => item.finish), ['standard', 'gilded']);
+  const oldSave = JSON.parse(JSON.stringify(save));
+  oldSave.collection[1].price = Math.round(1.24 * usual.price);
+  const reloaded = migrate(oldSave, job.ends);
+  deepEqual(reloaded.collection.map(item => item.finish), ['standard', 'gilded']);
+  deepEqual(reloaded.collection.map(item => item.price), [usual.price, 3 * usual.price]);
 });
 
 test('orders with several qualifying prints keep the rarest finish for the player', (t) => {

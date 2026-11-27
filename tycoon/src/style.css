@@ -484,7 +484,9 @@ canvas:focus-visible { outline: 2px solid #96f5df; outline-offset: -3px; }
 .print-finish .mg-icon svg { width: 14px; height: 14px; }
 .finish-odds { margin-top: 9px; color: var(--muted); font-size: 11px; grid-column: 1 / -1; }
 .finish-odds summary { cursor: pointer; color: #a7e8da; padding: 4px 0; }
-.finish-odds dl { display: grid; grid-template-columns: 1fr auto; gap: 5px; margin: 5px 0; padding: 8px; border-radius: 6px; background: #14212c; }
-.finish-odds dt { color: var(--rarity, var(--muted)); }
-.finish-odds dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; text-align: right; }
+.finish-odds table { width: 100%; border-collapse: separate; border-spacing: 0; margin: 5px 0; border-radius: 6px; background: #14212c; }
+.finish-odds th, .finish-odds td { padding: 4px 7px; text-align: right; }
+.finish-odds th:first-child { text-align: left; }
+.finish-odds tbody th { color: var(--rarity, var(--muted)); font-weight: 500; }
+.finish-odds td { color: var(--text); font-variant-numeric: tabular-nums; }
 .finish-odds p { margin-top: 5px; line-height: 1.4; }

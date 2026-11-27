@@ -34,9 +34,11 @@ try {
   await page.goto(baseURL, { waitUntil: 'load' });
   assert.equal(await page.locator('#renderer-fallback').isVisible(), false);
   await page.getByText('Шансы отделки', { exact: true }).click();
-  await page.locator('.finish-odds dd', { hasText: /^1%$/ }).waitFor();
+  const gildedOdds = page.locator('.finish-odds tr', { hasText: 'Позолота' });
+  await gildedOdds.getByText('3%', { exact: true }).waitFor();
+  await gildedOdds.getByText('×3', { exact: true }).waitFor();
 
-  for (const [sample, finish] of [[0.999, 'gilded'], [0.975, 'chameleon'], [0.93, 'crystal']]) {
+  for (const [sample, finish] of [[0.99, 'gilded'], [0.95, 'chameleon'], [0.91, 'crystal']]) {
     await page.locator('[data-action="print"]').evaluate((start, randomSample) => {
       const random = Math.random;
       try {
@@ -48,6 +50,11 @@ try {
     }, sample);
     await page.clock.fastForward(12_000);
     await page.locator(`[data-print-finish="${finish}"]`).waitFor();
+    if (finish === 'gilded') {
+      const priced = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), saveKey);
+      assert.equal(priced.completed.price, 3 * priced.collection[0].price);
+      assert.match(await page.locator('[data-action="sell"]').innerText(), new RegExp(String(priced.completed.price)));
+    }
     await page.waitForTimeout(400);
     await page.locator('[data-action="collect"]').click();
   }
