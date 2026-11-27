@@ -1,0 +1,570 @@
+import * as simulation from './sim.js';
+import { COLLECTIONS, PRODUCTS } from './products.js';
+import './management.css';
+
+const productsById = new Map(PRODUCTS.map(product => [product.id, product]));
+const state = {
+    factoryTab: 'floor', build: '', move: '', collectionSort: 'shelf', collectionFilter: '', inspect: '',
+    lines: {}, orderFilter: '', warehouseFilter: '',
+};
+
+const rarityNames = {
+    common: ['Обычное', 'Common'], uncommon: ['Необычное', 'Uncommon'], rare: ['Редкое', 'Rare'],
+    epic: ['Эпическое', 'Epic'], legendary: ['Легендарное', 'Legendary'],
+};
+const phaseNames = {
+    idle: ['Ожидание', 'Idle'], material: ['Подача материала', 'Feeding material'],
+    print: ['Печать', 'Printing'], printing: ['Печать', 'Printing'],
+    process: ['Обработка', 'Finishing'], processing: ['Обработка', 'Finishing'],
+    inspection: ['Контроль качества', 'Quality control'], quality: ['Контроль качества', 'Quality control'], inspect: ['Контроль качества', 'Quality control'],
+    pack: ['Упаковка', 'Packing'], packaging: ['Упаковка', 'Packing'],
+    storage: ['Склад', 'Storage'], store: ['Склад', 'Storage'], warehouse: ['Склад', 'Storage'],
+    ship: ['Отправка', 'Shipping'], shipping: ['Отправка', 'Shipping'],
+};
+const blockNames = {
+    materials: ['Закончился материал', 'Out of material'], funds: ['Недостаточно средств', 'Insufficient funds'],
+    full: ['Склад заполнен', 'Warehouse full'], warehouse: ['Склад заполнен', 'Warehouse full'],
+    staff: ['Назначьте оператора', 'Assign an operator'], operator: ['Назначьте оператора', 'Assign an operator'],
+    packer: ['Не хватает упаковщиков', 'Not enough packers'], packing: ['Упаковка занята', 'Packing at capacity'],
+    packaging: ['Упаковка занята', 'Packing at capacity'], processing: ['Обработка занята', 'Finishing at capacity'],
+    printer: ['Принтер недоступен', 'Printer unavailable'], empty: ['Очередь пуста', 'Queue empty'],
+    paused: ['Пауза', 'Paused'], queue: ['Очередь пуста', 'Queue empty'],
+    inspection: ['Контроль качества занят', 'Quality control at capacity'], shipping: ['Отгрузка занята', 'Dispatch at capacity'], research: ['Требуется исследование', 'Research required'], quality: ['Контроль качества занят', 'Quality control at capacity'],
+};
+const orderNames = {
+    personal: ['Частный заказ', 'Custom order'], wholesale: ['Оптовый заказ', 'Bulk order'],
+    individual: ['Частный заказ', 'Custom order'], custom: ['Частный заказ', 'Custom order'],
+    retail: ['Частный заказ', 'Custom order'], bulk: ['Оптовый заказ', 'Bulk order'],
+    corporate: ['Корпоративный контракт', 'Corporate contract'], contract: ['Корпоративный контракт', 'Corporate contract'],
+};
+const stationIcons = {
+    printer: 'printer', table: 'grid', rack: 'layers', storage: 'box', material: 'layers', warehouse: 'archive',
+    processing: 'settings', quality: 'check', pack: 'package', packaging: 'package', shipping: 'truck', dispatch: 'truck',
+    research: 'flask', lab: 'flask', conveyor: 'truck', logistics: 'truck', robot: 'settings',
+};
+
+function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+}
+
+function itemName(product, h) {
+    return h.t(product?.ru || 'Изделие', product?.en || 'Product');
+}
+
+function label(pair, h, fallback = ['Другое', 'Other']) {
+    return h.t(...(pair || fallback));
+}
+
+function categoryLabel(category, h) {
+    if (COLLECTIONS[category]) return h.t(COLLECTIONS[category].ru, COLLECTIONS[category].en);
+    return h.t('Изделия', 'Products');
+}
+
+function desc(definition, h, fallback = [' ', ' ']) {
+    const detail = definition?.description;
+    if (Array.isArray(detail)) return label(detail, h, fallback);
+    return h.t(definition?.ruDetail ?? definition?.descriptionRu ?? definition?.descRu ?? detail?.ru ?? fallback[0], definition?.enDetail ?? definition?.descriptionEn ?? definition?.descEn ?? detail?.en ?? fallback[1]);
+}
+
+function meter(value, max, note = '') {
+    const fraction = max > 0 ? Math.min(100, Math.max(0, Math.round(value / max * 100))) : 0;
+    return `<div class="mg-meter" role="progressbar" aria-label="${esc(note)}" aria-valuenow="${fraction}" aria-valuemin="0" aria-valuemax="100"><span style="width:${fraction}%"></span></div>`;
+}
+
+function icon(h, name) {
+    return `<span class="mg-icon" aria-hidden="true">${h.icon(name) || h.icon('box') || ''}</span>`;
+}
+
+function blank(h, glyph, title, detail, action = '') {
+    return `<div class="mg-empty">${icon(h, glyph)}<h3>${esc(title)}</h3><p>${esc(detail)}</p>${action}</div>`;
+}
+
+function simButton(action, content, params = {}, { disabled = false, primary = false, title = '' } = {}) {
+    const attrs = Object.entries(params).map(([key, value]) => `data-${key}="${esc(value)}"`).join(' ');
+    return `<button type="button" class="mg-button${primary ? ' is-primary' : ''}" data-action="${action}" ${attrs} ${disabled ? 'disabled' : ''} ${title ? `title="${esc(title)}"` : ''}>${content}</button>`;
+}
+
+function manageButton(action, content, params = {}, { disabled = false, active = false, primary = false, title = '' } = {}) {
+    const attrs = Object.entries(params).map(([key, value]) => `data-${key}="${esc(value)}"`).join(' ');
+    return `<button type="button" class="mg-button${primary ? ' is-primary' : ''}${active ? ' is-active' : ''}" data-manage="${action}" ${attrs} ${disabled ? 'disabled' : ''} ${title ? `title="${esc(title)}"` : ''}>${content}</button>`;
+}
+
+function option(value, text, selected, disabled = false) {
+    return `<option value="${esc(value)}" ${selected ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${esc(text)}</option>`;
+}
+
+function stat(h, glyph, value, title) {
+    return `<div class="mg-stat">${icon(h, glyph)}<div><strong>${esc(value)}</strong><span>${esc(title)}</span></div></div>`;
+}
+
+function countColor(value) {
+    return `#${(Number(value) >>> 0).toString(16).padStart(6, '0').slice(-6)}`;
+}
+
+function choices(collection, filter, s) {
+    if (filter === 'rarity') return [...collection].sort((a, b) => rarityWeight(b.rarity) - rarityWeight(a.rarity));
+    if (filter === 'name') return [...collection].sort((a, b) => String(productsById.get(a.model)?.[s.settings.locale]).localeCompare(String(productsById.get(b.model)?.[s.settings.locale]), s.settings.locale));
+    return [...collection].sort((a, b) => (a.slot ?? 999) - (b.slot ?? 999));
+}
+
+function rarityWeight(id) {
+    return Object.keys(rarityNames).indexOf(id);
+}
+
+function collectionView(s, h) {
+    const collection = s.collection || [];
+    if (!collection.length) return blank(h, 'layers', h.t('Полка ждёт первую модель', 'The shelf awaits its first model'), h.t('В мастерской выберите «В коллекцию» после завершения печати. Здесь можно осматривать и расставлять изделия.', 'Choose “Collect” after a print finishes. Then inspect and arrange the pieces here.'), manageButton('go', h.t('К принтеру', 'Back to printer'), { page: 'print' }, { primary: true }));
+    const categories = [...new Set(PRODUCTS.map(product => product.category))];
+    const group = state.collectionFilter;
+    const shown = choices(collection.filter(item => !group || productsById.get(item.model)?.category === group), state.collectionSort, s);
+    const cap = simulation.shelfCapacity(s);
+    const shelfCodes = new Set(collection.filter(item => Number.isInteger(item.slot) && item.slot >= 0).map(item => item.slot));
+    const allSets = simulation.getCollectionSets(s);
+    const vacancies = Array.from({ length: cap }, (_, slot) => slot).filter(slot => !shelfCodes.has(slot)).slice(0, 5);
+    return `<div class="mg-stat-row">${stat(h, 'layers', `${h.fmt(new Set(collection.map(item => item.model)).size)} / ${PRODUCTS.length}`, h.t('Моделей в коллекции', 'Models collected'))}${stat(h, 'grid', `${shelfCodes.size} / ${cap}`, h.t('Мест занято', 'Shelf spaces used'))}${stat(h, 'trophy', `${collection.filter(item => rarityWeight(item.rarity) >= 2).length}`, h.t('Редкие и выше', 'Rare and higher'))}</div>
+        <div class="mg-toolbar"><label>${h.t('Подборка', 'Set')}<select data-manage-field="collectionFilter">${option('', h.t('Все изделия', 'All items'), !group)}${categories.map(id => option(id, categoryLabel(id, h), group === id)).join('')}</select></label><label>${h.t('Сортировка', 'Sort by')}<select data-manage-field="collectionSort">${option('shelf', h.t('Порядок на полке', 'Shelf position'), state.collectionSort === 'shelf')}${option('rarity', h.t('Редкость', 'Rarity'), state.collectionSort === 'rarity')}${option('name', h.t('Название', 'Name'), state.collectionSort === 'name')}</select></label>${state.inspect ? manageButton('inspect', `${icon(h, 'grid')}${h.t('Общий вид', 'Full shelf')}`) : ''}</div>
+        <div class="mg-set">${allSets.filter(set => group ? set.id === group : set.count > 0).map(set => `<div><strong>${esc(categoryLabel(set.id, h))}</strong> ${set.count} / ${set.total}${meter(set.count, set.total, h.t('Прогресс набора', 'Set progress'))}${set.claimed ? `<small class="mg-success">${icon(h, 'check')}${h.t('Награда получена', 'Reward earned')}</small>` : `<small>${h.t('Награда', 'Reward')} ${h.money(set.reward)}</small>`}</div>`).join('')}</div>
+        <div class="mg-products">${shown.map(item => collectionCard(item, cap, state.inspect, shelfCodes, h)).join('')}${group ? '' : vacancies.map(n => `<div class="mg-shelf-empty">${icon(h, 'layers')}<span>${h.t('Свободное место', 'Empty slot')} ${n + 1}</span></div>`).join('')}</div>
+        ${shown.length === 0 ? blank(h, 'archive', h.t('В подборке пока пусто', 'This set is empty'), h.t('Допечатайте изделия этой категории, чтобы продолжить набор.', 'Print more items in this category to fill the set.')) : ''}`;
+}
+
+function collectionCard(item, cap, inspected, slots, h) {
+    const product = productsById.get(item.model);
+    const name = itemName(product, h);
+    return `<article class="mg-product" data-rarity="${esc(item.rarity)}"><button type="button" class="mg-render" data-manage="inspect" data-id="${esc(item.id)}" aria-pressed="${inspected === item.id}" aria-label="${esc(h.t('Осмотреть', 'Inspect') + ' ' + name)}">${h.thumbnail(item.model, name, item.color)}<span>${icon(h, 'rotate')}</span></button><div class="mg-card-body"><h3>${esc(name)}</h3><span class="mg-rarity">${label(rarityNames[item.rarity], h)}</span><label class="mg-field">${h.t('Место на полке', 'Shelf position')}<select data-manage-field="shelfSlot" data-id="${esc(item.id)}">${option(-1, h.t('В запасе', 'In storage'), item.slot == null || item.slot < 0)}${Array.from({ length: cap }, (_, slot) => option(slot, `${slot + 1}${slots.has(slot) && item.slot !== slot ? h.t(' · обмен', ' · swap') : ''}`, item.slot === slot)).join('')}</select></label></div></article>`;
+}
+
+function minutesUntil(time, h) {
+    const minutes = Math.max(0, Math.ceil((Number(time) - h.now) / 60000));
+    if (minutes >= 120) return `${Math.ceil(minutes / 60)} ${h.t('ч', 'h')}`;
+    return `${minutes} ${h.t('мин', 'min')}`;
+}
+
+function ordersView(s, h) {
+    const orders = s.orders || [];
+    const available = orders.filter(order => !state.orderFilter || order.kind === state.orderFilter);
+    const kinds = [...new Set(orders.map(order => order.kind))];
+    return `<div class="mg-stat-row">${stat(h, 'archive', h.fmt(orders.length), h.t('Открыто заказов', 'Open orders'))}${stat(h, 'truck', h.fmt(s.stats.orders || 0), h.t('Выполнено заказов', 'Orders fulfilled'))}</div>
+        ${kinds.length > 1 ? `<div class="mg-toolbar"><label>${h.t('Тип заказа', 'Order type')}<select data-manage-field="orderFilter">${option('', h.t('Все заказы', 'All orders'), !state.orderFilter)}${kinds.map(id => option(id, label(orderNames[id], h), id === state.orderFilter)).join('')}</select></label></div>` : ''}
+        ${available.length ? `<div class="mg-order-list">${available.map(order => orderCard(order, s, h)).join('')}</div>` : blank(h, 'box', h.t('Сейчас заказов нет', 'No orders right now'), h.t('Новые заказы появятся с развитием бизнеса.', 'New orders will arrive as your business grows.'))}`;
+}
+
+function orderCard(order, s, h) {
+    const product = productsById.get(order.model);
+    const name = itemName(product, h);
+    const qty = order.qty || 1;
+    const stocked = simulation.orderEligible(s, order).length;
+    const available = Math.min(qty, stocked);
+    const completed = available >= qty;
+    return `<article class="mg-order"><div class="mg-order-visual">${h.thumbnail(order.model, name, order.color)}</div><div class="mg-order-body"><div class="mg-meta"><span class="mg-chip">${label(orderNames[order.kind], h)}</span>${order.expires ? `<span>${icon(h, 'clock')}${esc(minutesUntil(order.expires, h))}</span>` : ''}</div><h3>${esc(name)} <small>×${h.fmt(qty)}</small></h3><div class="mg-order-spec">${h.t('Качество', 'Quality')} ≥ ${h.fmt(order.minQuality || 0)}%${order.color != null ? ` <span class="mg-color" style="--swatch:${countColor(order.color)}" role="img" aria-label="${h.t('Цвет заказа', 'Order color')}"></span>` : ''}</div><div class="mg-numerator"><span>${h.t('Готово к отправке', 'Ready to ship')}</span><strong>${h.fmt(available)} / ${h.fmt(qty)}</strong></div>${meter(available, qty, h.t('Готовность поставки', 'Fulfillment progress'))}</div><div class="mg-order-actions"><strong>${h.money(order.pay)}</strong>${completed ? simButton('shipOrder', `${icon(h, 'truck')}${h.t('Отправить', 'Ship order')}`, { id: order.id }, { primary: true }) : manageButton('printOrder', `${icon(h, 'printer')}${h.t('Выбрать модель', 'Select model')}`, { id: order.id }, { disabled: Boolean(s.job || s.completed) })}</div></article>`;
+}
+
+function warehouseView(s, h) {
+    const inventory = s.inventory || [];
+    const capac = simulation.warehouseCapacity(s);
+    const materials = (simulation.MATERIALS || []).filter(material => (s.stock[material.id] || 0) > 0);
+    const stacks = new Map();
+    for (const item of inventory) {
+        if (state.warehouseFilter && item.model !== state.warehouseFilter) continue;
+        const key = `${item.model}/${item.color}/${item.material}/${item.rarity}`;
+        if (!stacks.has(key)) stacks.set(key, []);
+        stacks.get(key).push(item);
+    }
+    const filter = [...new Set(inventory.map(item => item.model))];
+    return `<div class="mg-stat-row">${stat(h, 'archive', `${h.fmt(inventory.length)} / ${h.fmt(capac)}`, h.t('Заполненность склада', 'Warehouse usage'))}${stat(h, 'layers', `${h.fmt(Object.values(s.stock).reduce((a, b) => a + b, 0))} ${h.t('г', 'g')}`, h.t('Запас пластика', 'Filament stock'))}${stat(h, 'box', h.money(inventory.reduce((sum, item) => sum + (item.price || 0), 0)), h.t('Стоимость продукции', 'Inventory value'))}</div>
+        ${meter(inventory.length, capac, h.t('Заполненность склада', 'Warehouse usage'))}
+        <div class="mg-materials">${materials.map(material => `<span class="mg-chip"><i class="mg-color" style="--swatch:${countColor(material.colors?.[0] ?? 0x39e1be)}"></i>${esc(h.t(material.ru, material.en))} <b>${h.fmt(s.stock[material.id])} ${h.t('г', 'g')}</b></span>`).join('')}</div>
+        ${filter.length > 1 ? `<div class="mg-toolbar"><label>${h.t('Модель', 'Model')}<select data-manage-field="warehouseFilter">${option('', h.t('Все модели', 'All models'), !state.warehouseFilter)}${filter.map(id => option(id, itemName(productsById.get(id), h), id === state.warehouseFilter)).join('')}</select></label></div>` : ''}
+        ${stacks.size ? `<div class="mg-products">${[...stacks.values()].map(items => warehouseCard(items, h)).join('')}</div>` : blank(h, 'archive', h.t('Здесь хранится готовая продукция', 'Finished products are stored here'), h.t('После печати выберите «На склад» или настройте производственную линию.', 'Store a completed print or set up a production line.'), manageButton('go', h.t('К принтеру', 'Back to printer'), { page: 'print' }, { primary: true }))}`;
+}
+
+function warehouseCard(items, h) {
+    const [item] = items;
+    const name = itemName(productsById.get(item.model), h);
+    return `<article class="mg-product" data-rarity="${esc(item.rarity)}"><div class="mg-render">${h.thumbnail(item.model, name, item.color)}<b class="mg-quantity">×${h.fmt(items.length)}</b></div><div class="mg-card-body"><h3>${esc(name)}</h3><span class="mg-rarity">${label(rarityNames[item.rarity], h)}</span><span class="mg-line-value">${h.t('Качество', 'Quality')} ${h.fmt(item.quality)}%</span><div class="mg-card-actions">${simButton('sell', h.money(item.price), { id: item.id }, { primary: true, title: h.t('Продать одно изделие', 'Sell one item') })}${simButton('collect', icon(h, 'layers'), { id: item.id }, { title: h.t('В коллекцию', 'Add to collection') })}</div></div></article>`;
+}
+
+function roomOffer(s, h) {
+    const next = (simulation.STAGES || [])[s.stage + 1];
+    if (!next) return '';
+    const offer = simulation.getRoomOffer(s);
+    const price = offer.cost ?? next.cost;
+    const tier = offer.minTier ?? next.minTier;
+    const reputation = offer.minRep ?? next.minRep;
+    const eligible = offer.eligible && offer.affordable;
+    return `<article class="mg-room-offer"><div class="mg-room-symbol">${icon(h, 'building')}</div><div class="mg-room-copy"><span>${h.t('Следующий этап', 'Next stage')}</span><h3>${esc(h.t(next.ru, next.en))}</h3><p>${esc(desc(next, h))}</p><div class="mg-room-reqs"><span class="${s.tier >= tier ? 'is-met' : ''}">${icon(h, s.tier >= tier ? 'check' : 'printer')}${h.t('Принтер', 'Printer level')} ${s.tier}/${tier}</span><span class="${s.reputation >= reputation ? 'is-met' : ''}">${icon(h, s.reputation >= reputation ? 'check' : 'star')}${h.t('Репутация', 'Reputation')} ${s.reputation}/${reputation}</span><span>${icon(h, 'grid')}${next.dimensions.join(' × ')}</span></div></div><div class="mg-room-action">${simButton('upgradeRoom', `${h.t('Переехать', 'Move in')} <b>${h.money(price)}</b>`, {}, { disabled: !eligible, primary: true })}</div></article>`;
+}
+
+function factoryView(s, h) {
+    const stage = simulation.STAGES[s.stage];
+    const upgrades = roomOffer(s, h);
+    if (s.stage === 0) return `${upgrades}${blank(h, 'building', h.t('Сначала откройте мастерскую', 'Open a workshop first'), h.t('В мастерской появятся рабочие места, штат и автоматические очереди печати.', 'A workshop unlocks workstations, a team, and automatic print queues.'))}`;
+    const activity = simulation.getProduction(s);
+    return `<div class="mg-stat-row">${stat(h, 'printer', `${activity.running || 0} / ${s.lines.length}`, h.t('Работает линий', 'Lines active'))}${stat(h, 'bolt', `${h.fmt(Math.round((activity.rate || 0) * 10) / 10)} ${h.t('шт/мин', 'pcs/min')}`, h.t('Производительность', 'Throughput'))}${stat(h, 'package', h.fmt(activity.waiting || 0), h.t('В обработке', 'Work in process'))}${stat(h, 'coin', h.money(activity.profit || 0), h.t('Прибыль за минуту', 'Profit per minute'))}</div>
+        <div class="mg-tabs" aria-label="${h.t('Управление производством', 'Production management')}">${manageButton('factoryTab', `${icon(h, 'grid')}${h.t('План цеха', 'Floor plan')}`, { tab: 'floor' }, { active: state.factoryTab === 'floor' })}${manageButton('factoryTab', `${icon(h, 'layers')}${h.t('Серийные линии', 'Production lines')}`, { tab: 'lines' }, { active: state.factoryTab === 'lines' })}</div>
+        ${state.factoryTab === 'lines' ? linesView(s, h) : floorView(s, stage, h)}${upgrades}`;
+}
+
+function floorView(s, stage, h) {
+    const [width, height] = stage.dimensions;
+    const occupies = new Map(s.equipment.map(equipment => [`${equipment.x}/${equipment.y}`, equipment]));
+    const station = simulation.EQUIPMENT.find(def => def.id === state.build);
+    const moving = s.equipment.find(equipment => equipment.id === state.move);
+    const hand = station ? h.t('Выберите свободную клетку', 'Choose a free tile') : moving ? h.t('Выберите клетку для переноса', 'Choose a destination tile') : h.t('Нажмите на станцию, чтобы переместить её', 'Select a station to move it');
+    const tile = (column, row) => {
+        const equipment = occupies.get(`${column}/${row}`);
+        const definition = simulation.EQUIPMENT.find(def => def.id === equipment?.type);
+        const active = moving && equipment?.id === moving.id;
+        const name = definition ? h.t(definition.ru, definition.en) : h.t('Свободная клетка', 'Empty tile');
+        const aria = `${name}, ${column + 1} / ${row + 1}`;
+        return `<button type="button" class="mg-tile${equipment ? ' is-occupied' : ''}${(!equipment && (station || moving)) ? ' is-placeable' : ''}${active ? ' is-moving' : ''}" data-manage="tile" data-x="${column}" data-y="${row}" ${equipment ? `data-id="${esc(equipment.id)}"` : ''} aria-label="${esc(aria)}" title="${esc(aria)}" draggable="${Boolean(equipment)}" ${!equipment && !station && !moving ? 'aria-disabled="true" tabindex="-1"' : ''}><span class="mg-coord">${column + 1}.${row + 1}</span>${equipment ? `${icon(h, stationIcons[equipment.type] || 'box')}<span class="mg-tile-name">${esc(name)}</span>${equipment.tier ? `<b>${equipment.tier}</b>` : ''}` : icon(h, 'plus')}</button>`;
+    };
+    return `<div class="mg-floor"><div class="mg-subheading"><div><h3>${esc(h.t(stage.ru, stage.en))}</h3><p>${esc(hand)}</p></div><div>${station || moving ? manageButton('clearWork', h.t('Отмена', 'Cancel')) : `<strong>${s.equipment.length} / ${width * height}</strong>`}</div></div><div class="mg-floor-scroll"><div class="mg-floor-grid" style="--columns:${width}" aria-label="${h.t('Сетка размещения', 'Placement grid')}">${Array.from({ length: width * height }, (_, index) => tile(index % width, Math.floor(index / width))).join('')}</div></div></div>
+        <div class="mg-equipment"><h3>${h.t('Строительство', 'Build stations')}</h3><div class="mg-equipment-grid">${simulation.EQUIPMENT.filter(item => item.minStage <= s.stage).map(item => equipmentCard(item, s, h)).join('')}</div>${station?.id === 'printer' ? `<label class="mg-field mg-build-tier">${h.t('Уровень принтера', 'Printer level')}<select data-manage-field="buildTier">${simulation.PRINTERS.filter(printer => printer.tier <= s.tier).map(printer => option(printer.tier, `${h.t(printer.ru, printer.en)} — ${h.money(printerBuildCost(s, printer.tier))}`, selectedBuildTier(s) === printer.tier)).join('')}</select></label>` : ''}</div>`;
+}
+
+function selectedBuildTier(s) {
+    return Number(state.buildTier) || Math.min(1, s.tier);
+}
+
+function printerBuildCost(s, tier) {
+    return simulation.getEquipmentCost(s, 'printer', tier);
+}
+
+function equipmentCard(equipment, s, h) {
+    const chosen = state.build === equipment.id;
+    const cost = equipment.id === 'printer' ? printerBuildCost(s, selectedBuildTier(s)) : equipment.cost;
+    return `<button type="button" class="mg-equipment-card${chosen ? ' is-selected' : ''}" data-manage="buildPick" data-id="${esc(equipment.id)}" aria-pressed="${chosen}" draggable="${s.money >= cost}" ${s.money < cost && equipment.id !== 'printer' ? 'disabled' : ''}><div>${icon(h, stationIcons[equipment.id] || 'box')}<strong>${h.money(cost)}</strong></div><h4>${esc(h.t(equipment.ru, equipment.en))}</h4><p>${esc(desc(equipment, h))}</p></button>`;
+}
+
+function lineDefaults(printer, s) {
+    const selected = productsById.get(s.model);
+    const model = selected?.tier <= printer.tier && simulation.isUnlocked(s, selected) ? selected.id : 'cat';
+    const matching = lineMaterials(model, printer.tier);
+    const chosen = matching.find(material => material.id === s.material) ?? matching[0];
+    return { model, material: chosen.id, color: chosen.colors.includes(s.color) ? s.color : chosen.colors[0], qty: 1 };
+}
+
+function lineDraft(line, printer, s) {
+    if (state.lines[line.id]) return state.lines[line.id];
+    return { ...lineDefaults(printer, s), model: line.model, material: line.material, color: line.color, qty: 1 };
+}
+
+function lineMaterials(model, tier) {
+    const product = productsById.get(model);
+    return simulation.MATERIALS.filter(item => item.minTier <= tier && (!product?.materials?.length || product.materials.includes(item.id)));
+}
+
+function lineInputs(config, suffix, printer, s, h) {
+    const materials = lineMaterials(config.model, printer.tier);
+    const material = materials.find(entry => entry.id === config.material) ?? materials[0];
+    const palette = material?.colors || [];
+    const printable = PRODUCTS.filter(product => product.tier <= printer.tier && simulation.isUnlocked(s, product));
+    return `<div class="mg-line-fields"><label class="mg-field">${h.t('Чертёж', 'Blueprint')}<select data-manage-field="lineModel" data-id="${esc(suffix)}">${printable.map(product => option(product.id, itemName(product, h), config.model === product.id)).join('')}</select></label><label class="mg-field">${h.t('Материал', 'Material')}<select data-manage-field="lineMaterial" data-id="${esc(suffix)}">${materials.map(item => option(item.id, h.t(item.ru, item.en), item.id === config.material)).join('')}</select></label><fieldset class="mg-palette"><legend>${h.t('Цвет', 'Color')}</legend>${palette.map((color, index) => `<button type="button" class="mg-swatch${config.color === color ? ' is-selected' : ''}" aria-pressed="${config.color === color}" aria-label="${h.t('Цвет', 'Color')} ${index + 1}" data-manage="lineColor" data-id="${esc(suffix)}" data-color="${color}" style="--swatch:${countColor(color)}"></button>`).join('')}</fieldset></div>`;
+}
+
+const pipeline = [['printing', 'printer'], ['processing', 'settings'], ['inspection', 'check'], ['packaging', 'package'], ['warehouse', 'archive'], ['shipping', 'truck']];
+const phaseAliases = { print: 'printing', process: 'processing', quality: 'inspection', inspect: 'inspection', pack: 'packaging', store: 'warehouse', storage: 'warehouse', ship: 'shipping' };
+
+function linePipeline(phase, h) {
+    const current = pipeline.findIndex(([code]) => code === (phaseAliases[phase] || phase));
+    return `<div class="mg-pipeline" aria-label="${h.t('Этапы производства', 'Production stages')}">${pipeline.map(([key, glyph], index) => `<div class="${index === current ? 'is-current' : index < current ? 'is-done' : ''}" title="${label(phaseNames[key], h)}">${icon(h, glyph)}<span>${label(phaseNames[key], h)}</span></div>`).join('')}</div>`;
+}
+
+function linesView(s, h) {
+    const printers = s.equipment.filter(equipment => equipment.type === 'printer');
+    if (!printers.length) return blank(h, 'printer', h.t('Нужен производственный принтер', 'Place a production printer'), h.t('Установите принтер на плане цеха, чтобы запустить линию.', 'Build a printer on the floor plan to run a line.'), manageButton('factoryTab', h.t('Открыть план цеха', 'Open floor plan'), { tab: 'floor' }, { primary: true }));
+    return `<div class="mg-line-list">${printers.map(printer => {
+        const line = s.lines.find(entry => entry.printer === printer.id);
+        return line ? lineCard(line, printer, s, h) : lineCreate(printer, s, h);
+    }).join('')}</div>`;
+}
+
+function lineCreate(printer, s, h) {
+    const config = state.lines[printer.id] ?? lineDefaults(printer, s);
+    return `<article class="mg-line-card"><div class="mg-subheading"><div>${icon(h, 'printer')}<h3>${h.t('Принтер', 'Printer')} ${printer.x + 1}.${printer.y + 1}</h3><p>${esc(h.t(simulation.PRINTERS[printer.tier - 1]?.ru, simulation.PRINTERS[printer.tier - 1]?.en))}</p></div>${manageButton('createLine', h.t('Создать линию', 'Create line'), { id: printer.id }, { primary: true })}</div>${lineInputs(config, printer.id, printer, s, h)}</article>`;
+}
+
+function lineCard(line, printer, s, h) {
+    const config = lineDraft(line, printer, s);
+    const queued = (line.queue || []).reduce((count, entry) => count + entry.qty, 0);
+    const canManage = (s.staff.manager || 0) > 0 || s.research.includes('logistics');
+    const base = line.blocked ? label(blockNames[line.blocked], h, ['Линия ожидает ресурсы', 'Line waiting for resources']) : label(phaseNames[line.phase], h, ['Ожидание', 'Idle']);
+    const running = Boolean(line.running);
+    const progress = Math.max(0, Math.min(1, Number(line.progress) || 0));
+    return `<article class="mg-line-card"><div class="mg-subheading"><div>${icon(h, 'printer')}<h3>${h.t('Линия', 'Line')} ${printer.x + 1}.${printer.y + 1} · ${esc(itemName(productsById.get(line.model), h))}</h3><p class="${line.blocked ? 'mg-warning' : ''}">${esc(base)} · ${h.t('Выпущено', 'Produced')} ${h.fmt(line.produced || 0)}</p></div><div class="mg-inline-actions">${simButton('toggleLine', `${icon(h, running ? 'check' : 'play')}${running ? h.t('Пауза', 'Pause') : h.t('Запустить', 'Start')}`, { id: line.id }, { primary: !running })}${simButton('removeLine', icon(h, 'close'), { id: line.id }, { disabled: running || (line.phase !== 'idle' && line.phase != null), title: h.t('Удалить линию', 'Remove line') })}</div></div>
+        ${linePipeline(line.phase, h)}${meter(progress, 1, h.t('Текущий этап', 'Active stage'))}${lineInputs(config, line.id, printer, s, h)}<div class="mg-line-queue"><label class="mg-field">${h.t('Размер партии', 'Batch size')}<select data-manage-field="lineQty" data-id="${esc(line.id)}">${[1, 5, 10, 20, 50, 100].map(qty => option(qty, `×${qty}`, config.qty === qty)).join('')}</select></label>${manageButton('queueLine', `${icon(h, 'plus')}${h.t('В очередь', 'Add to queue')}`, { id: line.id }, { primary: true })}${manageButton('applyLine', h.t('Сохранить параметры', 'Apply setup'), { id: line.id })}<span>${h.t('В очереди', 'Queued')} · <strong>${h.fmt(queued)}</strong></span></div>
+        <div class="mg-line-options">${toggleInput(line, 'repeat', h.t('Повторять', 'Repeat'))}${toggleInput(line, 'autoBuy', h.t('Автозакупка', 'Auto resupply'), !canManage)}${toggleInput(line, 'autoSell', h.t('Автопродажа', 'Auto sell'), !canManage)}${!canManage ? `<small>${h.t('Автозакупка и автопродажа открываются с менеджером.', 'A manager unlocks automatic sourcing and sales.')}</small>` : orderBinding(line, printer, s, h)}</div>${queueSummary(line, h)}</article>`;
+}
+
+function queueSummary(line, h) {
+    const queue = line.queue || [];
+    if (!queue.length) return '';
+    return `<div class="mg-materials" aria-label="${h.t('Состав очереди', 'Queue contents')}">${queue.map(entry => `<span class="mg-chip"><i class="mg-color" style="--swatch:${countColor(entry.color)}"></i>${esc(itemName(productsById.get(entry.model), h))} <b>×${h.fmt(entry.qty)}</b></span>`).join('')}</div>`;
+}
+
+function orderBinding(line, printer, s, h) {
+    const orders = s.orders.filter(order => productsById.get(order.model)?.tier <= printer.tier);
+    if (!orders.length && !line.orderId) return '';
+    return `<label class="mg-field">${h.t('Автоотправка по заказу', 'Automatic order dispatch')}<select data-manage-field="lineOrder" data-id="${esc(line.id)}">${option('', h.t('Без заказа', 'No order'), !line.orderId)}${orders.map(order => option(order.id, `${itemName(productsById.get(order.model), h)} ×${order.qty}`, line.orderId === order.id)).join('')}</select></label>`;
+}
+
+function toggleInput(line, field, labelText, disabled = false) {
+    return `<label class="mg-toggle"><input type="checkbox" data-manage-field="${field}" data-id="${esc(line.id)}" ${line[field] ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${esc(labelText)}</span></label>`;
+}
+
+function staffView(s, h) {
+    if (s.stage < 1) return blank(h, 'user', h.t('Команда появится в мастерской', 'Staff unlock in the workshop'), h.t('Переедьте из домашней комнаты, чтобы открыть найм.', 'Move out of the home studio to unlock hiring.'));
+    const roles = simulation.STAFF.filter(role => role.minStage <= s.stage);
+    const workers = Object.values(s.staff).reduce((a, b) => a + b, 0);
+    return `<div class="mg-stat-row">${stat(h, 'user', h.fmt(workers), h.t('Сотрудников', 'Hired staff'))}${stat(h, 'grid', h.fmt(Object.keys(s.assignments || {}).length), h.t('Назначенных мест', 'Assigned workstations'))}${stat(h, 'printer', h.fmt(s.staff.operator || 0), h.t('Операторов принтеров', 'Printer operators'))}</div>
+        <div class="mg-card-grid">${roles.map(role => staffCard(role, s, h)).join('')}</div>
+        ${s.equipment.length ? assignmentGrid(s, roles, h) : ''}`;
+}
+
+const roleGlyphs = { operator: 'printer', technician: 'settings', packer: 'package', quality: 'check', warehouse: 'archive', engineer: 'flask', manager: 'clipboard', chief: 'building' };
+
+function staffCard(role, s, h) {
+    const count = s.staff[role.id] || 0;
+    return `<article class="mg-work-card"><div class="mg-work-top"><div>${icon(h, roleGlyphs[role.id] || 'user')}</div><span class="mg-chip">${h.t('Нанято', 'Hired')} ${h.fmt(count)}</span></div><h3>${esc(h.t(role.ru, role.en))}</h3><p>${esc(desc(role, h))}</p><span class="mg-line-value">${h.t('Расходы на выпуск', 'Operating cost')} · ${h.money(role.wage)}</span><footer>${simButton('hire', `${h.t('Нанять', 'Hire')} <b>${h.money(role.cost)}</b>`, { id: role.id }, { primary: true, disabled: s.money < role.cost || count >= 30 })}</footer></article>`;
+}
+
+function assignmentGrid(s, roles, h) {
+    const allAssigned = Object.values(s.assignments || {});
+    return `<section class="mg-assignments"><div class="mg-subheading"><div><h3>${h.t('Рабочие места', 'Workstations')}</h3><p>${h.t('Закрепите сотрудников за оборудованием.', 'Assign team members to equipment.')}</p></div>${icon(h, 'grid')}</div><div class="mg-assign-grid">${s.equipment.map(equipment => {
+        const definition = simulation.EQUIPMENT.find(item => item.id === equipment.type);
+        const assigned = s.assignments?.[equipment.id];
+        const candidates = roles.filter(role => s.staff[role.id] > 0);
+        const name = definition ? h.t(definition.ru, definition.en) : h.t('Станция', 'Station');
+        return `<div class="mg-assign"><div>${icon(h, stationIcons[equipment.type] || 'box')}<strong>${esc(name)}</strong><span>${equipment.x + 1}.${equipment.y + 1}</span></div><label class="mg-field"><span class="mg-visually-hidden">${h.t('Сотрудник', 'Team member')} · ${esc(name)} ${equipment.x + 1}.${equipment.y + 1}</span><select data-manage-field="assignStaff" data-id="${esc(equipment.id)}">${option('', h.t('Без назначения', 'Unassigned'), !assigned)}${candidates.map(role => option(role.id, h.t(role.ru, role.en), assigned === role.id, assigned !== role.id && allAssigned.filter(id => id === role.id).length >= s.staff[role.id])).join('')}</select></label></div>`;
+    }).join('')}</div></section>`;
+}
+
+function researchView(s, h) {
+    const owned = s.research || [];
+    return `<div class="mg-stat-row">${stat(h, 'flask', `${owned.length} / ${simulation.RESEARCH.length}`, h.t('Технологий изучено', 'Technologies researched'))}${stat(h, 'user', s.staff.engineer || 0, h.t('Инженеров', 'Engineers'))}</div><div class="mg-card-grid">${simulation.RESEARCH.map(research => {
+        const done = owned.includes(research.id);
+        const locked = research.minStage > s.stage;
+        const cost = simulation.getResearchCost(s, research.id);
+        const stage = simulation.STAGES[research.minStage];
+        const stageLabel = stage ? h.t(stage.ru, stage.en) : '';
+        return `<article class="mg-work-card${done ? ' is-upgraded' : ''}${locked ? ' is-locked' : ''}"><div class="mg-work-top"><div>${icon(h, done ? 'check' : locked ? 'lock' : 'flask')}</div><span class="mg-chip">${done ? h.t('Изучено', 'Researched') : esc(stageLabel)}</span></div><h3>${esc(h.t(research.ru, research.en))}</h3><p>${esc(desc(research, h))}</p><footer>${done ? `<span class="mg-success">${icon(h, 'check')}${h.t('Активно', 'Active')}</span>` : simButton('research', `${h.t('Изучить', 'Research')} <b>${h.money(cost)}</b>`, { id: research.id }, { primary: true, disabled: locked || s.money < cost })}</footer></article>`;
+    }).join('')}</div>`;
+}
+
+function achievementsView(s, h) {
+    const achievements = simulation.getAchievements(s);
+    const staff = Object.values(s.staff).reduce((a, b) => a + b, 0);
+    const assets = s.ownedPrinters.reduce((sum, tier) => sum + (simulation.PRINTERS[tier - 1]?.cost || 0), 0);
+    const stations = s.equipment.reduce((sum, equipment) => sum + (simulation.EQUIPMENT.find(def => def.id === equipment.type)?.cost || 0), 0);
+    const property = simulation.STAGES.slice(1, s.stage + 1).reduce((sum, stage) => sum + stage.cost, 0);
+    const worth = s.money + assets + stations + property + s.inventory.reduce((sum, item) => sum + (item.price || 0), 0);
+    const panels = [
+        ['printer', h.fmt(s.stats.printed || 0), h.t('Изделий напечатано', 'Items printed')],
+        ['coin', h.money(s.stats.earned || 0), h.t('Заработано', 'Lifetime earnings')],
+        ['truck', h.fmt(s.stats.orders || 0), h.t('Заказов выполнено', 'Orders completed')],
+        ['chart', `${h.fmt(s.stats.record || 0)} ${h.t('шт/мин', 'pcs/min')}`, h.t('Рекорд производства', 'Peak throughput')],
+        ['user', h.fmt(staff), h.t('Сотрудников', 'Employees')],
+        ['layers', h.fmt(s.collection.length), h.t('Изделий в коллекции', 'Collected pieces')],
+        ['building', h.money(worth), h.t('Стоимость предприятия', 'Enterprise value')],
+    ];
+    return `<div class="mg-stat-row">${panels.map(([glyph, value, title]) => stat(h, glyph, value, title)).join('')}</div><div class="mg-subheading mg-achievement-heading"><h3>${h.t('Цели компании', 'Company milestones')}</h3><span>${achievements.filter(item => item.claimed).length} / ${achievements.length}</span></div><div class="mg-achievements">${achievements.map(achievement => {
+        const width = Math.min(achievement.value, achievement.target);
+        return `<article class="mg-achievement${achievement.claimed ? ' is-claimed' : achievement.eligible ? ' is-earned' : ''}"><div class="mg-achievement-symbol">${icon(h, achievement.claimed ? 'check' : 'trophy')}</div><div class="mg-achievement-copy"><h3>${esc(h.t(achievement.ru, achievement.en))}</h3><p>${esc(desc(achievement, h))}</p><div class="mg-numerator"><span>${h.t('Прогресс', 'Progress')}</span><strong>${h.fmt(width)} / ${h.fmt(achievement.target)}</strong></div>${meter(width, achievement.target, h.t(achievement.ru, achievement.en))}</div><div class="mg-achievement-reward">${achievement.claimed ? `<span class="mg-success">${h.t('Получено', 'Claimed')}</span>` : achievement.eligible ? simButton('claimAchievement', `${h.t('Забрать', 'Claim')} <b>${h.money(achievement.reward)}</b>`, { id: achievement.id }, { primary: true }) : `<span>${h.money(achievement.reward)}</span>`}</div></article>`;
+    }).join('')}</div>`;
+}
+
+const screens = { collection: collectionView, orders: ordersView, warehouse: warehouseView, factory: factoryView, staff: staffView, research: researchView, achievements: achievementsView };
+let callbacks = {};
+
+export function renderManagement(screen, game, helpers) {
+    const render = screens[screen];
+    if (!render) return '';
+    callbacks = {navigate: helpers.navigate, inspect: helpers.inspect};
+    return `<div class="management" data-management="${screen}">${render(game, helpers)}</div>`;
+}
+
+function findDraft(id, s) {
+    const line = s.lines.find(item => item.id === id);
+    const equipment = s.equipment.find(item => item.id === (line?.printer ?? id));
+    if (!equipment) return null;
+    const draft = line ? lineDraft(line, equipment, s) : lineDefaults(equipment, s);
+    return state.lines[id] ||= draft;
+}
+
+export function handleManagementClick(event, run, s, redraw) {
+    const button = event.target.closest('[data-manage]');
+    if (!button) return false;
+    const { manage, id, tab, page, x, y, color } = button.dataset;
+    if (button.disabled || button.getAttribute?.('aria-disabled') === 'true') return true;
+    switch (manage) {
+        case 'go':
+            callbacks.navigate?.(page);
+            return true;
+        case 'inspect': {
+            state.inspect = id || '';
+            const item = (s.collection || []).find(possession => possession.id === id);
+            if (item) callbacks.inspect?.(item);
+            else callbacks.inspect?.(null);
+            break;
+        }
+        case 'factoryTab':
+            if (tab === 'floor' || tab === 'lines') state.factoryTab = tab;
+            break;
+        case 'clearWork':
+            state.build = '';
+            state.move = '';
+            break;
+        case 'buildPick':
+            state.build = state.build === id ? '' : id;
+            state.move = '';
+            break;
+        case 'tile': {
+            if (id) {
+                state.move = state.move === id ? '' : id;
+                state.build = '';
+            } else if (state.build) {
+                const result = run('build', { type: state.build, x: Number(x), y: Number(y), tier: selectedBuildTier(s) });
+                if (result?.ok !== false) state.build = '';
+            } else if (state.move) {
+                const result = run('move', { id: state.move, x: Number(x), y: Number(y) });
+                if (result?.ok !== false) state.move = '';
+            }
+            break;
+        }
+        case 'lineColor': {
+            const draft = findDraft(id, s);
+            if (draft) draft.color = Number(color);
+            break;
+        }
+        case 'createLine': {
+            const draft = findDraft(id, s);
+            if (draft) run('createLine', { printer: id, model: draft.model, material: draft.material, color: draft.color });
+            break;
+        }
+        case 'queueLine':
+        case 'applyLine': {
+            const draft = findDraft(id, s);
+            if (draft) run(manage === 'queueLine' ? 'queue' : 'configureLine', { id, ...draft });
+            break;
+        }
+        case 'printOrder': {
+            const order = s.orders.find(item => item.id === id);
+            if (!order) break;
+            const product = productsById.get(order.model);
+            if (product?.tier > s.activeTier && s.ownedPrinters.includes(product.tier)) run('usePrinter', { tier: product.tier });
+            const changed = run('selectModel', { id: order.model });
+            if (changed?.ok === false) break;
+            if (order.color != null) {
+                const matching = lineMaterials(order.model, s.activeTier).find(material => material.colors.includes(order.color));
+                if (matching) run('selectMaterial', { id: matching.id });
+                if (matching) run('selectColor', { color: order.color });
+            }
+            const estimate = simulation.estimatePrint(s);
+            if (estimate && estimate.quality < order.minQuality) run('setQualityMode', { id: 'fine' });
+            callbacks.navigate?.('print');
+            return true;
+        }
+        default:
+            return false;
+    }
+    redraw?.();
+    return true;
+}
+
+export function handleManagementChange(event, run, s, redraw) {
+    const { dataset, value, checked } = event.target;
+    const field = dataset?.manageField;
+    const { id } = dataset || {};
+    switch (field) {
+        case 'collectionFilter':
+        case 'collectionSort':
+        case 'orderFilter':
+        case 'warehouseFilter':
+        case 'buildTier':
+            state[field] = value;
+            break;
+        case 'shelfSlot':
+            run('setShelfSlot', { id, slot: Number(value) });
+            break;
+        case 'assignStaff':
+            run('assignStaff', { id: value || undefined, equipment: id });
+            break;
+        case 'lineOrder':
+            run('lineOptions', { id, orderId: value || null });
+            break;
+        case 'autoBuy':
+        case 'autoSell':
+        case 'repeat':
+            run('lineOptions', { id, [field]: checked });
+            break;
+        case 'lineQty':
+        case 'lineModel':
+        case 'lineMaterial': {
+            const draft = findDraft(id, s);
+            if (!draft) break;
+            if (field === 'lineQty') draft.qty = Number(value);
+            if (field === 'lineModel') {
+                draft.model = value;
+                const line = s.lines.find(entry => entry.id === id);
+                const printer = s.equipment.find(entry => entry.id === (line?.printer ?? id));
+                const materials = lineMaterials(value, printer?.tier);
+                if (!materials.some(item => item.id === draft.material)) {
+                    draft.material = materials[0]?.id;
+                    draft.color = materials[0]?.colors[0];
+                }
+            }
+            if (field === 'lineMaterial') {
+                draft.material = value;
+                draft.color = simulation.MATERIALS.find(item => item.id === value)?.colors[0];
+            }
+            break;
+        }
+        default:
+            return false;
+    }
+    redraw?.();
+    return true;
+}
+
+let draggedStation = null;
+
+export function handleManagementDrag(event, run, game, redraw) {
+    const board = event.target.closest('.management[data-management="factory"]');
+    const grid = board?.querySelector('.mg-floor-grid');
+    if (event.type === 'dragend') {
+        draggedStation = null;
+        if (grid) delete grid.dataset.dragging;
+        return false;
+    }
+    if (!grid) return false;
+    if (event.type === 'dragstart') {
+        const source = event.target.closest('[draggable="true"][data-manage]');
+        if (!source || !event.dataTransfer) return false;
+        const isMove = source.dataset.manage === 'tile';
+        draggedStation = { id: source.dataset.id, isMove };
+        event.dataTransfer.setData('text/plain', source.title || source.textContent.trim());
+        event.dataTransfer.effectAllowed = isMove ? 'move' : 'copy';
+        grid.dataset.dragging = 'true';
+        return true;
+    }
+    const destination = event.target.closest('.mg-tile');
+    if (!draggedStation || !destination || destination.dataset.id) return false;
+    event.preventDefault();
+    if (event.type === 'dragover') {
+        if (event.dataTransfer) event.dataTransfer.dropEffect = draggedStation.isMove ? 'move' : 'copy';
+        return true;
+    }
+    const { id, isMove } = draggedStation;
+    const x = Number(destination.dataset.x);
+    const y = Number(destination.dataset.y);
+    draggedStation = null;
+    delete grid.dataset.dragging;
+    const result = isMove ? run('move', { id, x, y }) : run('build', { type: id, x, y, tier: selectedBuildTier(game) });
+    if (result?.ok) {
+        state.move = '';
+        state.build = '';
+        redraw?.();
+    }
+    return true;
+}

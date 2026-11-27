@@ -1,0 +1,578 @@
+import '@fontsource/inter/cyrillic-400.css'
+import '@fontsource/inter/cyrillic-500.css'
+import '@fontsource/inter/cyrillic-600.css'
+import '@fontsource/inter/cyrillic-700.css'
+import '@fontsource/inter/latin-400.css'
+import '@fontsource/inter/latin-500.css'
+import '@fontsource/inter/latin-600.css'
+import '@fontsource/inter/latin-700.css'
+import '@fontsource/barlow-condensed/latin-700.css'
+import './style.css'
+import { ECONOMY } from './economy.js'
+import { initialState, migrate, tick, act, offline, printProgress, resumeAfterPause, isUnlocked, getRoomOffer } from './sim.js'
+import { createScene } from './scene.js'
+import { createPlatform } from './platform.js'
+import { createAudio } from './audio.js'
+import { icon, escape, thumbnail, navEntries, sectionCopy, actionError } from './ui.js'
+import { quickCatalogue, fullCatalogue, materialShop, printerShop, printPanel, sceneHud, stageFor, productFor, productName } from './dashboard.js'
+import { renderManagement, handleManagementClick, handleManagementChange, handleManagementDrag } from './management.js'
+
+const saveKey = '3d-printer-tycoon-v1'
+const validLocale = value => value === 'ru' ? 'ru' : 'en'
+const browserLocale = navigator.language.toLowerCase().startsWith('ru') ? 'ru' : 'en'
+const dom = document.querySelector('#app')
+const audio = createAudio()
+let screen = 'print'
+let panel = ''
+let filter = 'all'
+let inspection = null
+let customerActions = 0
+let pauseStarted = null
+let previousInterstitial = Date.now()
+let adPending = false
+let platformReady = false
+let saveEnabled = true
+let toastTimeout
+let sceneFailed = false
+let report
+let scene
+let pointerActiveUntil = 0
+let pendingDraw = false
+let lastDraw = 0
+const rendered = new Map()
+
+function loadLocal() {
+  for (const key of [saveKey, saveKey + ':backup']) {
+    try {
+      const raw = localStorage.getItem(key)
+      if (raw) {
+        const saved = JSON.parse(raw)
+        if (saved && typeof saved.money === 'number') return saved
+      }
+    } catch { /* The second slot can recover an unreadable save. */ }
+  }
+  return null
+}
+
+const saved = loadLocal()
+let state = saved ? migrate(saved, Date.now()) : initialState(Date.now())
+if (!saved) state.settings.locale = browserLocale
+if (saved) report = offline(state, Date.now())
+
+const platform = createPlatform({
+  onPause() {
+    pauseStarted ??= Date.now()
+    audio.pause()
+    refreshFrame()
+  },
+  onResume() {
+    if (pauseStarted !== null) resumeAfterPause(state, Date.now() - pauseStarted, Date.now())
+    pauseStarted = null
+    audio.resume()
+    refreshFrame()
+  }
+})
+
+const locale = () => validLocale(state.settings.locale)
+const t = (ru, en) => locale() === 'ru' ? ru : en
+const formats = Object.fromEntries(['ru', 'en'].map((lang) => [lang, new Intl.NumberFormat(lang, { maximumFractionDigits: 1 })]))
+const fmt = value => formats[locale()].format(Number(value) || 0)
+const money = value => '$' + fmt(value)
+const stageTitle = () => state.stage === 0 ? t('Домашняя мастерская', 'Home workshop') : t(stageFor(state).ru, stageFor(state).en)
+const helpers = { t, fmt, money, icon, thumbnail, now: Date.now(), navigate, inspect }
+
+function save(cloud = false) {
+  const record = { ...state, savedAt: Date.now() }
+  try {
+    const existing = localStorage.getItem(saveKey)
+    if (existing) localStorage.setItem(saveKey + ':backup', existing)
+    localStorage.setItem(saveKey, JSON.stringify(record))
+    saveEnabled = true
+  } catch { saveEnabled = false }
+  if (cloud && platformReady) platform.save(record)
+}
+
+function toast(text, error = false) {
+  const host = document.querySelector('#toast')
+  if (!host) return
+  window.clearTimeout(toastTimeout)
+  host.innerHTML = `<div class="toast-message ${error ? 'is-error' : ''}">${icon(error ? 'info' : 'check', 18)} <span>${escape(text)}</span></div>`
+  toastTimeout = window.setTimeout(() => { host.innerHTML = '' }, 3800)
+}
+
+const soundFor = {
+  buyPrinter: 'unlock', buyMaterial: 'buy', print: 'start', sell: 'sell', take: 'collect', collect: 'collect',
+  shipOrder: 'order', upgradeRoom: 'unlock', hire: 'buy', build: 'buy', research: 'unlock', claimAchievement: 'rare',
+  createLine: 'line', toggleLine: 'line', reward: 'rare'
+}
+
+function actionSuccess(type, result, payload) {
+  if (type === 'buyPrinter') return t('Принтер куплен', 'Printer purchased')
+  if (type === 'buyMaterial') return t('Катушка на складе', 'Spool in stock')
+  if (type === 'sell') return t('Изделие продано', 'Print sold')
+  if (type === 'collect') return t('Изделие на полке', 'Print added to the shelf')
+  if (type === 'take') return t('Изделие на складе', 'Print moved to storage')
+  if (type === 'shipOrder') return t('Заказ отправлен', 'Order shipped')
+  if (type === 'upgradeRoom') return t('Пора осваивать новое помещение!', 'Your new workspace is open!')
+  if (type === 'reward') return t('Бонус получен', 'Bonus received')
+  if (type === 'selectModel') return state.tier ? t('Чертёж выбран', 'Blueprint selected') : ''
+  return ''
+}
+
+function run(type, payload = {}) {
+  if (adPending && type !== 'reward') return { ok: false }
+  customerActions++
+  const now = pauseStarted ?? Date.now()
+  const result = act(state, type, payload, now)
+  if (!result.ok) {
+    audio.play('error')
+    toast(actionError(result.code, t), true)
+    return result
+  }
+  audio.play(soundFor[type] || 'click')
+  if ((type === 'buyPrinter' || type === 'usePrinter') && screen === 'printers') navigate('print')
+  if (type === 'upgradeRoom') navigate('print')
+  if (type === 'settings') {
+    audio.configure(state.settings)
+    if (payload.locale) state.settings.localeManual = true
+  }
+  save(true)
+  draw()
+  const feedback = actionSuccess(type, result, payload)
+  if (feedback) toast(feedback)
+  if (type === 'upgradeRoom') void maybeInterstitial()
+  return result
+}
+
+function navigate(next) {
+  if (!navEntries.some(([id]) => id === next)) return
+  if (next === 'factory' && state.stage < 1 || next === 'staff' && state.stage < 1 || next === 'research' && state.stage < 2) return
+  customerActions++
+  if (screen !== next) audio.play('click')
+  screen = next
+  document.querySelector('.workspace-content')?.scrollTo(0, 0)
+  draw()
+}
+
+function inspect(item) {
+  if (!item) return
+  inspection = item
+  panel = 'inspect'
+  draw()
+}
+
+function sectionButton(id) {
+  const entry = navEntries.find(row => row[0] === id)
+  if (!entry) return ''
+  const [, glyph, ru, en] = entry
+  const count = id === 'collection' ? state.collection.length : id === 'warehouse' ? state.inventory.length : 0
+  return `<button class="nav-button ${screen === id ? 'current' : ''}" data-nav="${id}" ${screen === id ? 'aria-current="page"' : ''} type="button">
+    ${icon(glyph, 20)} <span>${t(ru, en)}</span>${count ? `<b class="nav-count">${count}</b>` : screen === id ? `<i></i>` : ''}
+  </button>`
+}
+
+function shortcutSettings() {
+  return `<div class="header-tools">
+      <button type="button" class="icon-button" data-ui="sound" aria-label="${t('Переключить звук','Toggle sound')}" title="${t('Звук','Sound')}">${icon(state.settings.sound === false ? 'muted' : 'sound', 21)}</button>
+      <button type="button" class="icon-button" data-ui="settings" aria-label="${t('Настройки','Settings')}" title="${t('Настройки','Settings')}">${icon('settings', 21)}</button>
+    </div>`
+}
+
+function roomCard() {
+  if (state.stage >= 4) {
+    return `<div class="upgrade-card"><div class="upgrade-title">${icon('trophy', 22)}<div><strong>${t('Корпорация','Corporation')}</strong><small>${t('Высший уровень','Highest stage')}</small></div></div><button type="button" class="quiet upgrade-button" data-nav="achievements">${t('Статистика','Statistics')} ${icon('chevron',15)}</button></div>`
+  }
+  const offer = getRoomOffer(state)
+  const next = offer?.next || offer?.stageData || offer
+  const cost = next?.cost ?? 0
+  const can = offer?.ok ?? offer?.ready ?? offer?.available ?? (state.money >= cost && state.tier >= 2)
+  const progress = cost > 0 ? Math.min(1, state.money / cost) : 0
+  const name = next?.ru ? t(next.ru, next.en) : t('Новая мастерская', 'Next workshop')
+  const title = state.stage === 0 ? t('До мастерской','Next workshop') : name
+  return `<div class="upgrade-card">
+    <div class="upgrade-title"><span class="upgrade-icon">${icon('building', 22)}</span><div><strong>${escape(title)}</strong><small>${t('Следующий этап','Next stage')}</small></div></div>
+    <div class="upgrade-values"><span>${money(Math.min(state.money, cost))}</span><span>${money(cost)}</span></div>
+    <div class="upgrade-track"><i style="width:${progress * 100}%"></i></div>
+    <button type="button" class="quiet upgrade-button" ${can ? 'data-action="upgradeRoom"' : 'data-ui="expansion"'}>${t('Расширение','Expansion')} ${icon('chevron', 15)}</button>
+  </div>`
+}
+
+function sidebar() {
+  const workshop = ['print','catalog','collection','orders','warehouse']
+  const business = ['printers','materials']
+  if (state.stage >= 1) business.push('factory','staff')
+  if (state.stage >= 2) business.push('research')
+  if (state.stats.printed || state.tier) business.push('achievements')
+  return `<div class="side-scroll">
+    <div class="side-label">${t('Мастерская','Workshop')}</div>
+    <nav class="nav-list" aria-label="${t('Мастерская', 'Workshop')}">${workshop.map(sectionButton).join('')}</nav>
+    <div class="side-label business-label">${t('Развитие','Business')}</div>
+    <nav class="nav-list" aria-label="${t('Развитие','Business')}">${business.map(sectionButton).join('')}</nav>
+  </div>
+  ${roomCard()}`
+}
+
+function heading() {
+  if (screen === 'print') return `<div><div class="workshop-location"><span></span> ${t('Моя студия','My studio')}</div>
+    <h1>${escape(stageTitle())}</h1></div>
+    <div class="stage-badge">${icon('building', 16)} ${t('Этап', 'Stage')} ${state.stage + 1} / 5</div>`
+  const copy = sectionCopy[screen]
+  return `<div><div class="workshop-location"><span></span> ${escape(stageTitle())}</div><h1>${t(copy[0], copy[1])}</h1><p class="heading-sub">${t(copy[2], copy[3])}</p></div><button type="button" class="quiet back-to-print" data-nav="print">${icon('printer', 18)} ${t('К принтеру','To printer')}</button>`
+}
+
+function mainSceneMode() {
+  if (panel === 'inspect' && inspection || screen === 'collection') return 'collection'
+  if (screen === 'factory') return 'factory'
+  return 'printer'
+}
+
+function renderModal() {
+  const root = document.querySelector('#dialog-layer')
+  if (!panel) {
+    root.hidden = true
+    renderInto('dialog-layer', '')
+    dom.classList.remove('inspecting')
+    return
+  }
+  dom.classList.toggle('inspecting', panel === 'inspect')
+  const close = `<button type="button" class="icon-button close-modal" data-ui="close" aria-label="${t('Закрыть','Close')}">${icon('close',22)}</button>`
+  let title
+  let content
+  if (panel === 'settings') {
+    title = t('Настройки','Settings')
+    content = `<div class="settings-fields">
+      <label>${t('Язык','Language')}<select id="language"><option value="ru" ${locale() === 'ru' ? 'selected' : ''}>Русский</option><option value="en" ${locale() === 'en' ? 'selected' : ''}>English</option></select></label>
+      <label>${t('Звуковые эффекты','Sound effects')}<input id="sound-toggle" type="checkbox" ${state.settings.sound !== false ? 'checked' : ''}></label>
+      <label>${t('Громкость эффектов','Effects volume')}<input id="sound-volume" type="range" min="0" max="100" value="${Math.round((state.settings.soundVolume ?? 0.7) * 100)}"></label>
+      <label>${t('Музыка','Music')}<input id="music-toggle" type="checkbox" ${state.settings.music ? 'checked' : ''}></label>
+      <label>${t('Громкость музыки','Music volume')}<input id="music-volume" type="range" min="0" max="100" value="${Math.round((state.settings.musicVolume ?? 0.4) * 100)}"></label>
+      <label>${t('Графика','Graphics')}<select id="quality-select">${[['auto','Авто','Auto'],['low','Низкая','Low'],['high','Высокая','High']].map(([id, ru, en]) => `<option value="${id}" ${(state.settings.quality || 'auto') === id ? 'selected' : ''}>${t(ru,en)}</option>`).join('')}</select></label>
+    </div>`
+  } else if (panel === 'expansion') {
+    const offer = getRoomOffer(state)
+    const next = offer?.next || offer?.stageData || offer
+    title = t('Расширение бизнеса','Expand your business')
+    content = `<div class="modal-expansion"><span class="upgrade-icon">${icon('building', 26)}</span><h3>${escape(next?.ru ? t(next.ru, next.en) : t('Мастерская','Workshop'))}</h3>
+      <p>${t('Условия для переезда','Move requirements')}</p><dl><dt>${t('Бюджет','Budget')}</dt><dd>${money(next?.cost)}</dd><dt>${t('Уровень принтера','Printer tier')}</dt><dd>${next?.minTier || 1}</dd><dt>${t('Репутация','Reputation')}</dt><dd>${next?.minRep || 0}</dd></dl>
+      <button type="button" class="primary" data-action="upgradeRoom">${icon('building',18)} <span>${t('Открыть помещение','Open new workspace')}</span></button></div>`
+  } else if (panel === 'offline') {
+    title = t('Пока вас не было','While you were away')
+    content = `<div class="modal-expansion"><span class="upgrade-icon">${icon('bolt', 25)}</span><h3>${money(report.earned)}</h3><p>${t('Заработали производственные линии','Earned by your production lines')}</p><dl><dt>${t('Изготовлено','Produced')}</dt><dd>${fmt(report.produced)}</dd><dt>${t('Отправлено','Shipped')}</dt><dd>${fmt(report.shipped)}</dd></dl><button type="button" class="primary" data-ui="close">${icon('check',18)} <span>${t('Продолжить','Continue')}</span></button></div>`
+  } else if (panel === 'inspect') {
+    root.hidden = false
+    renderInto('dialog-layer', `<div class="inspection-label">${close}<div>${icon('archive',20)} <strong>${escape(productName(productFor(inspection.model), t))}</strong></div><span>${t('Качество','Quality')} ${inspection.quality ?? 100}%</span></div>`)
+    return
+  } else {
+    title = '3D Printer Tycoon'
+    content = `<p class="menu-copy">${t('Печатайте изделия слой за слоем и развивайте мастерскую до промышленной фабрики.', 'Print objects layer by layer and grow your workshop into an industrial factory.')}</p>
+      <button type="button" class="primary" data-ui="close">${icon('play',20)} <span>${t('Продолжить игру','Continue game')}</span></button>
+      <button type="button" class="secondary menu-settings" data-ui="settings">${icon('settings',18)} ${t('Настройки','Settings')}</button>`
+  }
+  root.hidden = false
+  renderInto('dialog-layer', `<div class="dialog-scrim" data-ui="close"></div><section class="dialog" role="dialog" aria-modal="true" aria-label="${escape(title)}"><header><h2>${escape(title)}</h2>${close}</header><div class="dialog-content">${content}</div></section>`)
+}
+
+function renderInto(id, markup) {
+  if (rendered.get(id) === markup) return
+  const host = document.getElementById(id)
+  const focused = document.activeElement
+  let focusSelector
+  if (focused && host.contains(focused)) {
+    if (focused.id) focusSelector = '#' + CSS.escape(focused.id)
+    else {
+      const keys = ['action', 'nav', 'ui', 'manage', 'id', 'type', 'x', 'y', 'tab', 'tier']
+        .filter(key => focused.dataset[key] !== undefined)
+      if (keys.length) focusSelector = keys.map(key => `[data-${key}="${CSS.escape(focused.dataset[key])}"]`).join('')
+    }
+  }
+  host.innerHTML = markup
+  rendered.set(id, markup)
+  if (focusSelector) host.querySelector(focusSelector)?.focus({ preventScroll: true })
+}
+
+function draw() {
+  helpers.now = Date.now()
+  lastDraw = helpers.now
+  pendingDraw = false
+  document.documentElement.lang = locale()
+  document.querySelector('#workshop-canvas').setAttribute('aria-label', t('Интерактивная 3D-сцена', 'Interactive 3D scene'))
+  renderInto('header', `<button class="brand" type="button" data-ui="menu" aria-label="${t('Главное меню','Main menu')}"><span class="logo-mark">${icon('logo', 28)}</span><span class="logo-copy"><strong>3D PRINTER</strong><b>TYCOON</b></span></button>
+    <div class="header-right">
+      <div class="wallet"><span class="wallet-icon">${icon('coin', 22)}</span><div><span>${t('Баланс','Balance')}</span><strong data-balance>${money(state.money)}</strong></div></div>
+      <div class="reputation"><span class="reputation-icon">${icon('star', 20)}</span><div><span>${t('Репутация','Reputation')}</span><strong>${fmt(state.reputation)}</strong></div></div>
+      ${shortcutSettings()}
+    </div>`)
+  renderInto('side', sidebar())
+  renderInto('heading', heading())
+  const sceneWrap = document.querySelector('#scene-stage')
+  const printView = screen === 'print'
+  const factoryView = screen === 'factory'
+  const collectionView = screen === 'collection'
+  sceneWrap.hidden = !printView && !factoryView && !collectionView && panel !== 'inspect'
+  sceneWrap.classList.toggle('collection-stage', collectionView)
+  sceneWrap.classList.toggle('factory-stage', factoryView)
+  sceneWrap.dataset.activeJob = state.job ? 'true' : 'false'
+  renderInto('scene-hud', sceneHud(state, helpers, mainSceneMode()))
+  document.querySelector('#controls').hidden = !printView
+  renderInto('controls', printView ? printPanel(state, helpers) : '')
+  renderInto('screen-content', printView ? quickCatalogue(state, helpers) : screen === 'catalog' ? fullCatalogue(state, helpers, filter) :
+    screen === 'printers' ? printerShop(state, helpers) : screen === 'materials' ? materialShop(state, helpers) :
+    renderManagement(screen, state, helpers) || '')
+  document.querySelector('.workspace-content').classList.toggle('print-view', printView)
+  renderInto('mobile-nav', `<button type="button" class="mobile-nav-open" data-ui="navigation">${icon('list', 20)} <span>${t('Разделы','Sections')}</span></button>
+    ${['print','catalog','collection','orders'].map(sectionButton).join('')}`)
+  renderInto('footer', `<div><span class="save-dot ${saveEnabled ? '' : 'save-error'}"></span>${saveEnabled ? t('Прогресс сохраняется','Progress autosaved') : t('Хранилище недоступно','Storage unavailable')}</div>
+    <div class="footer-stats">${icon('layers', 14)} ${t('Напечатано','Printed')} <b>${fmt(state.stats.printed)}</b><span></span>${icon('archive', 14)} ${t('В коллекции','Collected')} <b>${state.collection.length}</b></div>
+    ${state.tier && platform.rewardedAvailable?.() ? `<button type="button" class="text-button ad-bonus" data-ui="reward">${icon('bolt',14)} ${t(`Видео +${ECONOMY.rewardMaterialGrams} г PLA`, `Video +${ECONOMY.rewardMaterialGrams} g PLA`)}</button>` : `<div class="footer-version">v0.1.0</div>`}`)
+  renderModal()
+  refreshFrame()
+  requestAnimationFrame(() => scene?.resize())
+}
+
+function refreshFrame() {
+  const now = pauseStarted ?? Date.now()
+  const progress = printProgress(state, now)
+  const source = panel === 'inspect' && inspection ? inspection : state.job || state.completed || state
+  const sceneStage = document.querySelector('#scene-stage')
+  if (scene && !sceneStage?.hidden) {
+    scene.update({
+      tier: state.activeTier || state.tier,
+      stage: state.stage,
+      progress,
+      durationSeconds: state.job ? (state.job.ends - state.job.started) / 1000 : 0,
+      collectionModel: inspection?.model,
+      inspect: panel === 'inspect',
+      printing: Boolean(state.job),
+      paused: pauseStarted !== null,
+      model: source.model,
+      color: source.color,
+      material: source.material,
+      rarity: source.rarity,
+      ready: Boolean(state.completed),
+      mode: mainSceneMode(),
+      equipment: state.equipment,
+      staff: state.staff,
+      collection: state.collection,
+      lines: state.lines,
+      quality: state.settings.quality,
+      glow: true
+    })
+  }
+  if (state.job) {
+    const percent = Math.max(0, Math.min(100, Math.floor(progress * 100)))
+    const number = document.querySelector('[data-progress-number]')
+    if (number) {
+      number.textContent = `${percent}%`
+      const bar = document.querySelector('[data-progress-bar]')
+      bar.style.width = `${percent}%`
+      bar.parentElement.setAttribute('aria-valuenow', percent)
+      const left = Math.max(0, Math.ceil((state.job.ends - now) / 1000))
+      document.querySelector('[data-progress-detail]').textContent = t(`Осталось ${left} с`, `${left} s remaining`)
+    }
+  }
+  audio.setPrinting(Boolean(state.job) && pauseStarted === null)
+}
+
+function setPanel(next) {
+  panel = next
+  if (next !== 'inspect') inspection = null
+  platform.setPlaying(!['menu', 'settings'].includes(panel))
+  draw()
+  if (next && next !== 'inspect') document.querySelector('.close-modal')?.focus()
+}
+
+async function maybeInterstitial() {
+  if (!platform.available() || state.job || state.completed || Date.now() - previousInterstitial < 10 * 60_000) return
+  previousInterstitial = Date.now()
+  try { await platform.interstitial() } catch { /* An ad failure leaves gameplay available. */ }
+}
+
+async function rewarded() {
+  if (adPending || !platform.rewardedAvailable() || state.job) {
+    if (state.job) toast(t('Бонус доступен после печати', 'The bonus is available after printing'), true)
+    return
+  }
+  adPending = true
+  const id = window.crypto?.randomUUID?.() ?? `ad-${Date.now()}`
+  let shown = false
+  try { shown = await platform.rewarded() } finally { adPending = false }
+  if (shown) run('reward', { id, kind: 'material' })
+  else toast(t('Видео недоступно', 'Video unavailable'), true)
+}
+
+function fullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {})
+  else if (dom.requestFullscreen) dom.requestFullscreen().catch(() => {})
+  else toast(t('Полноэкранный режим недоступен', 'Fullscreen is unavailable'), true)
+}
+
+function dispatch(event) {
+  if (handleManagementClick(event, run, state, draw)) return
+  const button = event.target.closest('button,[data-ui]')
+  if (!button || button.disabled) return
+  const { nav, action, ui } = button.dataset
+  if (nav) {
+    dom.classList.remove('nav-open')
+    navigate(nav)
+    return
+  }
+  if (action) {
+    const payload = { ...button.dataset }
+    delete payload.action
+    for (const key of ['tier','x','y','slot','grams','color','qty','volume']) if (payload[key] !== undefined) payload[key] = Number(payload[key])
+    for (const key of ['repeat','autoBuy','autoSell']) if (payload[key] !== undefined) payload[key] = payload[key] === 'true'
+    const result = run(action, payload)
+    if (action === 'upgradeRoom' && result.ok && panel) setPanel('')
+    return
+  }
+  if (ui === 'choose-model') {
+    const product = productFor(button.dataset.id)
+    if (!isUnlocked(state, product)) {
+      toast(t(`Нужен чертёж и принтер ур. ${product.tier}`, `Requires blueprint and tier ${product.tier} printer`), true)
+      return
+    }
+    const result = run('selectModel', { id: product.id })
+    if (result.ok && screen === 'catalog') navigate('print')
+  } else if (ui === 'settings' || ui === 'menu' || ui === 'expansion') setPanel(ui)
+  else if (ui === 'close') setPanel('')
+  else if (ui === 'sound') run('settings', { sound: state.settings.sound === false })
+  else if (ui === 'fullscreen') fullscreen()
+  else if (ui === 'reset-camera') scene?.resetCamera()
+  else if (ui === 'zoom-out') scene?.setZoom(-1)
+  else if (ui === 'zoom-in') scene?.setZoom(1)
+  else if (ui === 'reward') void rewarded()
+  else if (ui === 'navigation') dom.classList.toggle('nav-open')
+}
+
+function change(event) {
+  if (handleManagementChange(event, run, state, draw)) return
+  const { id, value, checked } = event.target
+  if (id === 'material-select') run('selectMaterial', { id: value })
+  else if (id === 'catalogue-filter') { filter = value; draw() }
+  else if (id === 'language') run('settings', { locale: value })
+  else if (id === 'sound-toggle') run('settings', { sound: checked })
+  else if (id === 'music-toggle') run('settings', { music: checked })
+  else if (id === 'quality-select') run('settings', { quality: value })
+  else if (id === 'sound-volume' || id === 'music-volume') {
+    const key = id === 'sound-volume' ? 'soundVolume' : 'musicVolume'
+    state.settings[key] = Number(value) / 100
+    audio.configure(state.settings)
+    save(true)
+  }
+}
+
+dom.innerHTML = `
+  <header id="header" class="topbar"></header>
+  <div class="game-body">
+    <aside id="side" class="side-panel"></aside>
+    <main class="workspace-content">
+      <div id="heading" class="workspace-heading"></div>
+      <div class="work-grid">
+        <section id="scene-stage" class="scene-stage" aria-label="3D" >
+          <canvas id="workshop-canvas" tabindex="0"></canvas>
+          <div id="scene-hud" class="scene-hud"></div>
+          <div class="renderer-fallback" id="renderer-fallback" hidden></div>
+        </section>
+        <aside id="controls" class="controls-panel"></aside>
+        <div id="screen-content" class="screen-content"></div>
+      </div>
+    </main>
+  </div>
+  <nav class="mobile-nav" id="mobile-nav"></nav>
+  <footer class="footer" id="footer"></footer>
+  <div id="dialog-layer" class="dialog-layer" hidden></div>
+  <div id="toast" class="toast-region" aria-live="polite"></div>
+`
+
+const canvas = document.querySelector('#workshop-canvas')
+try {
+  scene = createScene(canvas, { onSelectEquipment(id) {
+    const entry = document.querySelector(`[data-manage="tile"][data-id="${CSS.escape(String(id))}"]`)
+    if (!entry) return
+    entry.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    entry.click()
+  } })
+} catch (error) {
+  sceneFailed = true
+  const fallback = document.querySelector('#renderer-fallback')
+  fallback.hidden = false
+  fallback.innerHTML = `${icon('printer', 54)}<p>${t('3D недоступно в этом браузере','3D is unavailable in this browser')}</p>`
+}
+
+dom.addEventListener('click', dispatch)
+dom.addEventListener('change', change)
+dom.addEventListener('pointerdown', () => { pointerActiveUntil = Date.now() + 300 }, { passive: true })
+for (const type of ['dragstart', 'dragover', 'drop', 'dragend']) {
+  dom.addEventListener(type, event => handleManagementDrag(event, run, state, draw))
+}
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    if (panel) setPanel('')
+    else if (dom.classList.contains('nav-open')) dom.classList.remove('nav-open')
+    else setPanel('menu')
+  }
+  if (['INPUT','SELECT','TEXTAREA','BUTTON'].includes(event.target.tagName)) return
+  if (event.code === 'Space' && screen === 'print' && state.tier && !panel && !state.job && !state.completed) {
+    event.preventDefault()
+    run('print')
+  }
+  if (event.key.toLowerCase() === 'r') scene?.resetCamera()
+})
+window.addEventListener('resize', () => scene?.resize())
+document.addEventListener('visibilitychange', () => { if (document.hidden) save(true) })
+window.addEventListener('pagehide', () => save())
+window.setInterval(() => {
+  if (pauseStarted !== null) return
+  const now = Date.now()
+  const jobBefore = state.job
+  if (tick(state, now)) {
+    pendingDraw = true
+    if (jobBefore && state.completed) {
+      audio.play('finish')
+      save(true)
+      draw()
+    }
+  }
+  const editing = document.activeElement?.matches('input, select, textarea') || document.querySelector('.mg-floor-grid[data-dragging]')
+  if (pendingDraw && !editing && pointerActiveUntil <= now && now - lastDraw >= 900) {
+    save()
+    draw()
+  }
+  refreshFrame()
+}, 120)
+window.setInterval(() => save(true), 10_000)
+
+if (report?.earned || report?.produced) panel = 'offline'
+audio.configure(state.settings)
+draw()
+if (!sceneFailed) {
+  const atlas = new Image()
+  atlas.onload = () => {
+    document.documentElement.style.setProperty('--product-atlas', `url("${atlas.src}")`)
+    document.documentElement.classList.add('has-atlas')
+  }
+  atlas.src = import.meta.env.BASE_URL + 'product-atlas.webp'
+}
+
+platform.init().then(({ locale: platformLocale, cloudState }) => {
+  if (cloudState && typeof cloudState.money === 'number' && customerActions === 0) {
+    const localTime = saved?.savedAt ?? saved?.lastSeen ?? 0
+    const cloudTime = cloudState.savedAt ?? cloudState.lastSeen ?? 0
+    if (!saved || cloudTime > localTime) {
+      state = migrate(cloudState, Date.now())
+      report = offline(state, Date.now())
+      if (report.earned || report.produced) panel = 'offline'
+    }
+  }
+  if (!state.settings.localeManual && platformLocale) state.settings.locale = validLocale(platformLocale)
+  audio.configure(state.settings)
+  platformReady = true
+  platform.ready()
+  platform.setPlaying(!['menu', 'settings'].includes(panel))
+  draw()
+  save(true)
+}).catch(() => {
+  platformReady = true
+  platform.ready()
+  platform.setPlaying(true)
+})

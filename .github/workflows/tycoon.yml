@@ -1,0 +1,59 @@
+name: Build 3D Printer Tycoon
+
+on:
+  push:
+    branches: [tycoon-development]
+    paths:
+      - 'tycoon/**'
+      - '.github/workflows/tycoon.yml'
+  pull_request:
+    paths:
+      - 'tycoon/**'
+      - '.github/workflows/tycoon.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tycoon-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tycoon
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tycoon/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Create and verify Yandex Games ZIP
+        run: |
+          test -f dist/index.html
+          find dist -type f -printf '%s\n' | awk '{ sum += $1 } END { exit sum > 100000000 }'
+          mkdir -p ci-output
+          (
+            cd dist
+            zip -q -r ../ci-output/3d-printer-tycoon-yandex.zip .
+          )
+          unzip -tq ci-output/3d-printer-tycoon-yandex.zip
+          unzip -Z1 ci-output/3d-printer-tycoon-yandex.zip | awk '$0 == "index.html" { found = 1 } END { exit !found }'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 3d-printer-tycoon-yandex
+          path: tycoon/ci-output/3d-printer-tycoon-yandex.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('tycoon/release/*publication*.zip') != ''
+        with:
+          name: 3d-printer-tycoon-publication
+          path: tycoon/release/*publication*.zip
+          if-no-files-found: error

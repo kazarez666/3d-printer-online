@@ -1,0 +1,356 @@
+import { deepEqual, equal, ok } from 'node:assert/strict';
+import { test } from 'node:test';
+import { PRODUCTS } from '../src/products.js';
+import {
+  act, ECONOMY, getCollectionSets, getRoomOffer, initialState, isUnlocked, MATERIALS, migrate, offline,
+  orderEligible, PRINTERS, printProgress, resumeAfterPause, tick, warehouseCapacity,
+} from '../src/sim.js';
+
+const origin = 1_700_000_000_000;
+const allProducts = new Map(PRODUCTS.map((product) => [product.id, product]));
+
+function player() {
+  let now = origin;
+  const s = initialState(now);
+  function run(type, data) {
+    const result = act(s, type, data, now);
+    ok(result.ok, `${type} ${JSON.stringify(data || {})} -> ${result.code}`);
+    return result;
+  }
+  function advance(ms) {
+    now += ms;
+    tick(s, now);
+  }
+  function away(ms) {
+    now += ms;
+    return offline(s, now);
+  }
+  function print(model, mode, color) {
+    if (model) run('selectModel', { id: model });
+    if (mode) run('setQualityMode', { id: mode });
+    if (color != null) run('selectColor', { color });
+    const design = allProducts.get(s.model);
+    if ((s.stock[s.material] || 0) < Math.ceil(design.grams * 1.08)) run('buyMaterial', { id: s.material });
+    const { job } = run('print');
+    advance(job.ends - now);
+    ok(s.completed);
+    return s.completed;
+  }
+  return { s, run, advance, away, print, time: () => now };
+}
+
+test('starter loop reserves filament, persists the job, completes one item and pays once', () => {
+  const p = player();
+  equal(p.s.money, ECONOMY.startingCash);
+  equal(act(p.s, 'print', {}, p.time()).code, 'locked');
+  p.run('buyPrinter', { tier: 1 });
+  equal(p.s.money, ECONOMY.startingCash - PRINTERS[0].cost);
+  const { job } = p.run('print');
+  equal(p.s.stock.pla, ECONOMY.startingPla - allProducts.get('cat').grams);
+  equal(act(p.s, 'print', {}, p.time()).code, 'busy');
+  const restored = migrate(JSON.stringify(p.s), p.time() + 3000);
+  equal(restored.job.ends, job.ends);
+  ok(printProgress(restored, p.time() + 3000) > 0);
+  ok(tick(restored, job.ends));
+  equal(restored.stats.printed, 1);
+  equal(restored.completed.model, 'cat');
+  const price = restored.completed.price;
+  act(restored, 'sell', {}, job.ends);
+  equal(restored.money, ECONOMY.startingCash - PRINTERS[0].cost + price + ECONOMY.firstSaleBonus);
+  equal(act(restored, 'sell', {}, job.ends).code, 'missing');
+  equal(restored.stats.printed, 1);
+});
+
+test('print modes, new filaments and the emergency PLA spool change material and quality correctly', () => {
+  const p = player();
+  p.run('buyPrinter', { tier: 1 });
+  const fast = p.print('cat', 'fast');
+  p.run('sell');
+  const fine = p.print('cat', 'fine');
+  p.run('sell');
+  ok(fine.quality > fast.quality);
+  ok(fine.price > fast.price);
+  equal(act(p.s, 'selectMaterial', { id: 'petg' }, p.time()).code, 'locked');
+  p.s.money = 2000;
+  p.run('buyPrinter', { tier: 2 });
+  p.run('buyMaterial', { id: 'petg' });
+  p.run('selectMaterial', { id: 'petg' });
+  const before = p.s.stock.petg;
+  const petg = p.print('puppy', 'standard');
+  equal(petg.material, 'petg');
+  ok(p.s.stock.petg < before);
+  p.run('sell');
+
+  p.s.money = 2;
+  p.s.stock.pla = 0;
+  p.run('selectMaterial', { id: 'pla' });
+  const supply = p.run('buyMaterial', { id: 'pla' });
+  ok(supply.emergency);
+  p.print('cat', 'standard');
+  ok(p.run('sell').earned > 100);
+});
+
+test('collection tracks distinct 3D items and preserves a reassigned or hidden shelf slot', () => {
+  const p = player();
+  p.run('buyPrinter', { tier: 1 });
+  const item = p.print('cat');
+  p.run('collect');
+  equal(p.s.collection.length, 1);
+  equal(p.s.collection[0].model, item.model);
+  p.run('setShelfSlot', { id: item.id, slot: 3 });
+  equal(p.s.collection[0].slot, 3);
+  p.run('setShelfSlot', { id: item.id, slot: -1 });
+  equal(migrate(p.s, p.time()).collection[0].slot, -1);
+  p.print('cat');
+  equal(act(p.s, 'collect', {}, p.time()).code, 'duplicate');
+  p.run('take');
+  p.print('duck');
+  p.run('collect');
+  ok(isUnlocked(p.s, allProducts.get('star')));
+  ok(getCollectionSets(p.s).some((category) => category.id === 'cats' && category.count === 1));
+});
+
+test('orders reserve only appropriate stock, pay once, unlock blueprints, and deduplicate rewards', () => {
+  const p = player();
+  p.run('buyPrinter', { tier: 1 });
+  const order = p.s.orders[0];
+  for (let index = 0; index < order.qty; index++) {
+    p.print(order.model, 'fine', order.color);
+    if (index < order.qty - 1) p.run('take');
+  }
+  equal(orderEligible(p.s, order).length, order.qty);
+  const { earned } = p.run('shipOrder', { id: order.id });
+  equal(earned, order.pay + ECONOMY.firstSaleBonus);
+  equal(p.s.stats.orders, 1);
+  equal(p.s.inventory.length, 0);
+  equal(p.s.completed, null);
+  ok(isUnlocked(p.s, allProducts.get('whale')));
+  equal(act(p.s, 'shipOrder', { id: order.id }, p.time()).code, 'missing');
+  p.run('reward', { id: 'ad-one', kind: 'order', target: order.id });
+  const after = migrate(JSON.stringify(p.s), p.time());
+  equal(act(after, 'reward', { id: 'ad-one', kind: 'order', target: order.id }, p.time()).code, 'duplicate');
+  equal(act(after, 'reward', { id: 'ad-two', kind: 'order', target: order.id }, p.time()).code, 'duplicate');
+});
+
+function enterWorkshop(p) {
+  p.run('buyPrinter', { tier: 1 });
+  p.s.money = 100000;
+  p.s.reputation = 100;
+  for (let tier = 2; tier <= 5; tier++) p.run('buyPrinter', { tier });
+  const room = getRoomOffer(p.s);
+  ok(room.available);
+  p.run('upgradeRoom');
+  const starter = p.s.equipment.find((equipment) => equipment.type === 'printer');
+  return starter;
+}
+
+test('room transition preserves the personal printer, shelf and grid assets; factory stations build and move', () => {
+  const p = player();
+  enterWorkshop(p);
+  deepEqual(p.s.ownedPrinters, [1, 2, 3, 4, 5]);
+  equal(p.s.equipment.filter((equipment) => equipment.type === 'printer').length, 4);
+  p.print('cat');
+  p.run('collect');
+  p.run('upgradeRoom');
+  equal(p.s.stage, 2);
+  equal(p.s.collection[0].model, 'cat');
+  p.run('hire', { id: 'operator' });
+  const occupied = p.s.equipment[0];
+  equal(act(p.s, 'build', { type: 'rack', x: occupied.x, y: occupied.y }, p.time()).code, 'occupied');
+  const before = warehouseCapacity(p.s);
+  const { device } = p.run('build', { type: 'rack', x: 1, y: 2 });
+  equal(warehouseCapacity(p.s), before + 30);
+  p.run('move', { id: device.id, x: 2, y: 2 });
+  equal(device.x, 2);
+  p.run('usePrinter', { tier: 3 });
+  equal(p.s.activeTier, 3);
+  equal(p.s.tier, 5);
+});
+
+test('production queue waits for an operator and stock, then travels through every stage to inventory', () => {
+  const p = player();
+  const printer = enterWorkshop(p);
+  p.s.stock.pla = 0;
+  const { line } = p.run('createLine', { printer: printer.id, model: 'cat' });
+  p.run('queue', { id: line.id, model: 'duck', qty: 2 });
+  p.run('lineOptions', { id: line.id, repeat: false });
+  p.run('toggleLine', { id: line.id });
+  p.advance(5);
+  equal(line.blocked, 'staff');
+  p.run('hire', { id: 'operator' });
+  p.run('assignStaff', { id: 'operator', equipment: printer.id });
+  p.advance(5);
+  equal(line.blocked, 'materials');
+  p.run('buyMaterial', { id: 'pla' });
+  const phases = new Set();
+  for (let time = 0; time < 42000; time += 80) {
+    p.advance(80);
+    phases.add(line.phase);
+  }
+  for (const phase of ['printing', 'processing', 'inspection', 'packaging', 'warehouse', 'shipping']) ok(phases.has(phase), phase);
+  equal(p.s.stats.auto, 2);
+  equal(line.produced, 2);
+  equal(line.blocked, 'queue');
+  equal(p.s.inventory.length, 2);
+  ok(p.s.inventory.every((item) => item.model === 'duck'));
+  equal(p.s.stock.pla, MATERIALS[0].grams - 2 * allProducts.get('duck').grams);
+});
+
+test('managers can resupply lines, offline progress uses real simulation and bonus is idempotent', () => {
+  const p = player();
+  const printer = enterWorkshop(p);
+  p.run('upgradeRoom');
+  p.run('hire', { id: 'operator' });
+  p.run('hire', { id: 'manager' });
+  const { line } = p.run('createLine', { printer: printer.id, model: 'cat' });
+  p.run('lineOptions', { id: line.id, autoBuy: true, autoSell: true });
+  p.run('toggleLine', { id: line.id });
+  p.s.stock.pla = allProducts.get('cat').grams;
+  const restored = migrate(JSON.stringify(p.s), p.time());
+  const one = offline(restored, p.time() + 120000);
+  ok(one.produced >= 5);
+  ok(one.shipped >= 4);
+  ok(one.earned > 0 && one.materialUsed > allProducts.get('cat').grams);
+  const two = offline(restored, p.time() + 120000);
+  equal(two.earned, 0);
+  equal(two.produced, 0);
+  const bonus = act(restored, 'reward', { id: 'offline-video-1', kind: 'offline', target: one.id }, p.time() + 120000);
+  ok(bonus.ok);
+  equal(bonus.earned, one.earned);
+  equal(act(restored, 'reward', { id: 'offline-video-2', kind: 'offline', target: one.id }, p.time() + 120000).code, 'duplicate');
+});
+
+test('pause holds both time and work; stale saves cannot claim over the earned interval', () => {
+  const p = player();
+  p.run('buyPrinter', { tier: 1 });
+  const { job } = p.run('print');
+  const ends = job.ends;
+  resumeAfterPause(p.s, 10000, p.time() + 10000);
+  equal(job.ends, ends + 10000);
+  equal(printProgress(p.s, p.time() + 10000), 0);
+  tick(p.s, p.time() + 10001);
+  equal(p.s.completed, null);
+  tick(p.s, ends + 10000);
+  ok(p.s.completed);
+  const later = p.time() + ECONOMY.maxOfflineMilliseconds * 18;
+  equal(offline(p.s, later).elapsed, ECONOMY.maxOfflineMilliseconds);
+  equal(offline(p.s, later).elapsed, 0);
+});
+
+test('malformed saves normalize values and keep valid language, sound and statistics', () => {
+  equal(migrate('invalid', origin).money, ECONOMY.startingCash);
+  const raw = { balance: 785, printerTier: 2, stock: { pla: -10, petg: 54 }, stage: -1,
+    completed: { id: 'item-12', model: 'fake' }, settings: { locale: 'en', localeManual: true, music: false, soundVolume: 0.2 },
+    stats: { orders: 2, printed: -1 }, lastSeen: origin + 12, equipment: [{ id: 'a', type: 'bad' }] };
+  const result = migrate(raw, origin);
+  equal(result.money, 785);
+  equal(result.tier, 2);
+  equal(result.stage, 0);
+  equal(result.stock.pla, 0);
+  equal(result.stock.petg, 54);
+  equal(result.settings.locale, 'en');
+  equal(result.settings.localeManual, true);
+  equal(result.settings.music, false);
+  equal(result.settings.soundVolume, 0.2);
+  equal(result.stats.orders, 2);
+  equal(result.stats.printed, 0);
+  equal(result.completed, null);
+  equal(result.lastSeen, origin);
+});
+
+test('economy reaches five printers and a workshop without ads under multiple play styles', (t) => {
+  for (const strategy of ['variety', 'contracts', 'fast']) {
+    const p = player();
+    p.run('buyPrinter', { tier: 1 });
+    let cycles = 0;
+    const elapsedAt = {};
+    while (p.s.stage === 0 && cycles < 150) {
+      const tierCost = PRINTERS[p.s.tier]?.cost ?? 0;
+      if (tierCost && p.s.money >= tierCost) {
+        p.run('buyPrinter', { tier: p.s.tier + 1 });
+        elapsedAt[p.s.tier] = (p.time() - origin) / 1000;
+        continue;
+      }
+      if (!tierCost && getRoomOffer(p.s).available) {
+        p.run('upgradeRoom');
+        continue;
+      }
+      const unlocked = PRODUCTS.filter((product) => isUnlocked(p.s, product));
+      if (strategy === 'contracts') {
+        const order = [...p.s.orders].sort((a, b) => b.pay / b.qty - a.pay / a.qty)[0];
+        if (order) {
+          for (let index = 0; index < order.qty; index++) {
+            p.print(order.model, 'standard', order.color);
+            if (index < order.qty - 1) p.run('take');
+            cycles++;
+          }
+          p.run('shipOrder', { id: order.id });
+          continue;
+        }
+      }
+      const available = unlocked.filter((product) => product.tier === p.s.tier);
+      const models = available.length ? available : unlocked;
+      const pick = strategy === 'fast' ? [...models].sort((a, b) => b.price / b.seconds - a.price / a.seconds)[0] : models[cycles % models.length];
+      const fuelBudget = p.s.stock.pla + Math.floor(p.s.money * MATERIALS[0].grams / MATERIALS[0].cost);
+      const model = fuelBudget < Math.ceil(pick.grams * 1.08) ? allProducts.get('cat') : pick;
+      const item = p.print(model.id, strategy === 'fast' ? 'fast' : 'standard');
+      if (strategy === 'variety' && p.s.collection.length < 12 && !p.s.collection.some((entry) => entry.model === item.model)) p.run('collect');
+      else p.run('sell');
+      for (const achievement of ['first-print', 'dozen', 'shelf']) {
+        act(p.s, 'claimAchievement', { id: achievement }, p.time());
+      }
+      cycles++;
+    }
+    equal(p.s.tier, 5, strategy);
+    equal(p.s.stage, 1, strategy);
+    equal(p.s.rewardIds.length, 0);
+    t.diagnostic(`${strategy}: ${cycles} prints; tier 2 at ${Math.round(elapsedAt[2])}s, tier 5 at ${Math.round(elapsedAt[5])}s, workshop at ${Math.round((p.time() - origin) / 1000)}s game time`);
+    if (strategy === 'contracts') playEndgame(p, t);
+  }
+});
+
+function playEndgame(p, t) {
+  function sellDragonsUntil(amount, qualifyForRoom = false) {
+    for (let prints = 0; prints < 30; prints++) {
+      if (p.s.money >= amount && (!qualifyForRoom || getRoomOffer(p.s).available)) return;
+      p.print('dragon', 'standard');
+      p.run('sell');
+    }
+    ok(false, 'room development should continue through natural trading');
+  }
+
+  sellDragonsUntil(getRoomOffer(p.s).cost + 4000, true);
+  p.run('upgradeRoom');
+  p.run('hire', { id: 'operator' });
+  p.run('hire', { id: 'manager' });
+  const tierFour = p.s.equipment.find((entry) => entry.type === 'printer' && entry.tier === 4);
+  const { line } = p.run('createLine', { printer: tierFour.id, model: 'dragon' });
+  p.run('lineOptions', { id: line.id, autoSell: true, autoBuy: true });
+  p.run('toggleLine', { id: line.id });
+  for (let sessions = 0; sessions < 4 && !getRoomOffer(p.s).available; sessions++) {
+    p.away(10 * 60 * 1000);
+  }
+  ok(getRoomOffer(p.s).available);
+  p.run('upgradeRoom');
+  equal(p.s.stage, 3);
+  const contract = p.s.orders.find((entry) => entry.kind === 'corporate');
+  ok(contract);
+  const model = allProducts.get(contract.model);
+  const equipped = model.tier <= 4 ? tierFour : p.run('build', { type: 'printer', tier: 5, x: 5, y: 1 }).device;
+  const contractLine = equipped.id === tierFour.id ? line : p.run('createLine', { printer: equipped.id }).line;
+  if (contractLine.running) p.run('toggleLine', { id: contractLine.id });
+  p.run('queue', { id: contractLine.id, model: contract.model, qty: contract.qty });
+  p.run('lineOptions', { id: contractLine.id, autoBuy: true, orderId: contract.id, repeat: false });
+  p.run('toggleLine', { id: contractLine.id });
+  const report = p.away(18 * 60 * 1000);
+  ok(report.orders >= 1);
+  ok(!p.s.orders.some((entry) => entry.id === contract.id));
+  p.run('lineOptions', { id: line.id, orderId: null, autoSell: true, repeat: true });
+  for (let sessions = 0; sessions < 7 && !getRoomOffer(p.s).available; sessions++) {
+    p.away(10 * 60 * 1000);
+  }
+  p.run('upgradeRoom');
+  equal(p.s.stage, 4);
+  equal(p.s.rewardIds.length, 0);
+  t.diagnostic(`continued contract play: corporation with ${p.s.stats.auto} line prints, ${p.s.stats.orders} fulfilled orders, no ads`);
+}
