@@ -28,6 +28,7 @@ npx playwright install chromium
 node tests/browser.mjs http://localhost:4173
 node tests/browser-onboarding.mjs http://localhost:4173
 node tests/browser-finishes.mjs http://localhost:4173
+node tests/browser-regressions.mjs http://localhost:4173
 ```
 
 Переменная `TYCOON_CHROMIUM` позволяет указать путь к установленному Chromium. Второй аргумент сценария задаёт папку для скриншотов.

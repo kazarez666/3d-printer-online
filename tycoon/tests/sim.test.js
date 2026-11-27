@@ -83,6 +83,40 @@ test('the first sale adds one persistent cat order and completing it clears the 
   ok(!p.s.orders.some((order) => order.id === first.id));
 });
 
+test('the starter set rewards the shelf and the first shipment funds the second printer', () => {
+  const gallery = player();
+  gallery.run('buyPrinter', { tier: 1 });
+  gallery.print('cat');
+  equal(gallery.run('collect').setReward, 250);
+  gallery.run('claimAchievement', { id: 'first-print' });
+  ok(gallery.s.money < PRINTERS[1].cost);
+
+  const trader = player();
+  trader.run('buyPrinter', { tier: 1 });
+  trader.print('cat');
+  trader.run('sell');
+  trader.s.orders.find(order => order.id === INTRO_ORDERS.first.id).pay = 225;
+  const restored = migrate(trader.s, trader.time());
+  equal(restored.orders.find(order => order.id === INTRO_ORDERS.first.id).pay, 500);
+  trader.s.orders.find(order => order.id === INTRO_ORDERS.first.id).pay = 500;
+  trader.print('cat');
+  trader.run('shipOrder', { id: INTRO_ORDERS.first.id });
+  trader.run('buyPrinter', { tier: 2 });
+  equal(trader.s.tier, 2);
+});
+
+test('selecting an available blueprint uses a compatible owned printer', () => {
+  const p = player();
+  p.s.money = 5000;
+  p.run('buyPrinter', { tier: 1 });
+  equal(act(p.s, 'selectBlueprint', { id: 'puppy' }, p.time()).code, 'locked');
+  p.run('buyPrinter', { tier: 2 });
+  p.run('usePrinter', { tier: 1 });
+  p.run('selectBlueprint', { id: 'puppy' });
+  equal(p.s.activeTier, 2);
+  equal(p.s.model, 'puppy');
+});
+
 test('print modes, new filaments and the emergency PLA spool change material and quality correctly', (t) => {
   t.mock.method(Math, 'random', () => 0);
   const p = player();
@@ -126,7 +160,7 @@ test('collection tracks distinct 3D items and preserves a reassigned or hidden s
   p.run('setShelfSlot', { id: item.id, slot: -1 });
   equal(migrate(p.s, p.time()).collection[0].slot, -1);
   p.print('cat');
-  equal(act(p.s, 'collect', {}, p.time()).code, 'duplicate');
+  equal(act(p.s, 'collect', {}, p.time()).code, 'duplicateEdition');
   p.run('take');
   p.print('duck');
   p.run('collect');
@@ -249,6 +283,24 @@ test('room transition preserves the personal printer, shelf and grid assets; fac
   equal(p.s.tier, 5);
 });
 
+test('factory adds a corporate contract with both guides and older orders still present', () => {
+  const p = player();
+  p.s.money = 200000;
+  p.s.reputation = 105;
+  for (let tier = 1; tier <= 5; tier++) p.run('buyPrinter', { tier });
+  p.print('cat');
+  p.run('sell');
+  p.run('upgradeRoom');
+  const existing = p.s.orders.map(order => order.id);
+  ok(existing.includes(INTRO_ORDERS.first.id) && existing.includes(INTRO_ORDERS.workshop.id));
+  p.run('upgradeRoom');
+  p.run('upgradeRoom');
+  equal(p.s.orders.filter(order => order.kind === 'corporate').length, 1);
+  ok(existing.every(id => p.s.orders.some(order => order.id === id)));
+  p.run('upgradeRoom');
+  equal(migrate(p.s, p.time()).orders.filter(order => order.kind === 'corporate').length, 2);
+});
+
 test('production queue waits for an operator and stock, then travels through every stage to inventory', () => {
   const p = player();
   const printer = enterWorkshop(p);
@@ -308,6 +360,27 @@ test('the guided workshop batch uses a real operator, queue, stock and one shipm
   equal(restored.stats.shipped, 3);
   equal(getWorkshopIntro(restored), null);
   equal(getWorkshopIntro(migrate(JSON.stringify(restored), p.time())), null);
+});
+
+test('automatic dispatch uses warehoused items and leaves the finished manual print on the bench', () => {
+  const p = player();
+  const printer = enterWorkshop(p);
+  p.run('upgradeRoom');
+  p.run('hire', { id: 'operator' });
+  p.run('hire', { id: 'manager' });
+  const manual = p.print('duck');
+  const { workshop } = INTRO_ORDERS;
+  const { line } = p.run('createLine', { printer: printer.id, model: workshop.model });
+  p.run('lineOptions', { id: line.id, repeat: false, orderId: workshop.id });
+  p.run('queue', { id: line.id, qty: 2 });
+  p.run('toggleLine', { id: line.id });
+  equal(p.away(60_000).orders, 0);
+  equal(p.s.completed.id, manual.id);
+  equal(p.s.inventory.length, 2);
+  p.run('queue', { id: line.id, qty: 1 });
+  equal(p.away(60_000).orders, 1);
+  equal(p.s.completed.id, manual.id);
+  equal(p.s.inventory.length, 0);
 });
 
 test('managers can resupply lines, offline progress uses real simulation and bonus is idempotent', () => {

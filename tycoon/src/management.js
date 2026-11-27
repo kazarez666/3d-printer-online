@@ -187,7 +187,7 @@ function warehouseView(s, h) {
     const stacks = new Map();
     for (const item of inventory) {
         if (state.warehouseFilter && item.model !== state.warehouseFilter) continue;
-        const key = `${item.model}/${item.color}/${item.material}/${item.rarity}/${finishFor(item.finish).id}`;
+        const key = `${item.model}/${item.color}/${item.material}/${finishFor(item.finish).id}/${item.quality}/${item.price}`;
         if (!stacks.has(key)) stacks.set(key, []);
         stacks.get(key).push(item);
     }
@@ -234,7 +234,7 @@ function workshopIntro(s, h) {
     let tip;
     let button = '';
     if (available >= order.qty) {
-        tip = h.t('Партия готова на складе. Отправьте её покупателю.', 'The batch is ready in storage. Send it to the customer.');
+        tip = h.t('Партия готова. Подтвердите отправку покупателю.', 'The batch is ready. Confirm shipping to the customer.');
         button = simButton('shipOrder', h.t('Отправить партию', 'Ship batch'), { id: order.id }, { primary: true });
     } else if (!line && printer) {
         tip = h.t('Назначьте оператора на свободный принтер и поставьте утят в очередь.', 'Assign the operator to a free printer and queue the ducklings.');
@@ -261,7 +261,7 @@ function workshopIntro(s, h) {
         tip = line.blocked ? productionBlockLabel(line.blocked, h) : h.t('Линия работает. Готовые утята поступят на склад.', 'The line is running. Finished ducklings will go to storage.');
     }
     const title = h.t('Первая автоматическая партия', 'First automated batch');
-    return `<article class="mg-room-offer" data-workshop-guide><div class="mg-room-symbol">${icon(h, 'clipboard')}</div><div class="mg-room-copy"><h3>${title}</h3><p>${esc(tip)}</p><div class="mg-room-reqs"><span>${h.t('Утята на складе', 'Ducklings in storage')} ${Math.min(available, order.qty)} / ${order.qty}</span><span>${h.money(order.pay)}</span></div></div>${button ? `<div class="mg-room-action">${button}</div>` : ''}</article>`;
+    return `<article class="mg-room-offer" data-workshop-guide><div class="mg-room-symbol">${icon(h, 'clipboard')}</div><div class="mg-room-copy"><h3>${title}</h3><p>${esc(tip)}</p><div class="mg-room-reqs"><span>${h.t('Готово к отправке', 'Ready to ship')} ${Math.min(available, order.qty)} / ${order.qty}</span><span>${h.money(order.pay)}</span></div></div>${button ? `<div class="mg-room-action">${button}</div>` : ''}</article>`;
 }
 
 function floorView(s, stage, h) {
@@ -510,9 +510,7 @@ export function handleManagementClick(event, run, s, redraw) {
         case 'printOrder': {
             const order = s.orders.find(item => item.id === id);
             if (!order) break;
-            const product = productsById.get(order.model);
-            if (product?.tier > s.activeTier && s.ownedPrinters.includes(product.tier)) run('usePrinter', { tier: product.tier });
-            const changed = run('selectModel', { id: order.model });
+            const changed = run('selectBlueprint', { id: order.model });
             if (changed?.ok === false) break;
             if (order.color != null) {
                 const matching = lineMaterials(order.model, s.activeTier).find(material => material.colors.includes(order.color));

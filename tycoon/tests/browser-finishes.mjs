@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { act, initialState, tick } from '../src/sim.js';
 
-const saveKey = '3d-printer-tycoon-v1';
+import { LEGACY_SAVE_KEY, LOCAL_SAVE_KEY as saveKey } from '../src/progress.js';
 const baseURL = process.argv[2] ?? 'http://localhost:4173';
 const browser = await chromium.launch({
   executablePath: process.env.TYCOON_CHROMIUM,
@@ -29,7 +29,7 @@ try {
     if (sessionStorage.getItem('fixture')) return;
     localStorage.setItem(key, JSON.stringify(fixture));
     sessionStorage.setItem('fixture', '1');
-  }, { key: saveKey, fixture: saved });
+  }, { key: LEGACY_SAVE_KEY, fixture: saved });
   await page.clock.install();
   await page.goto(baseURL, { waitUntil: 'load' });
   assert.equal(await page.locator('#renderer-fallback').isVisible(), false);
@@ -51,6 +51,7 @@ try {
     await page.clock.fastForward(12_000);
     await page.locator(`[data-print-finish="${finish}"]`).waitFor();
     if (finish === 'gilded') {
+      await page.waitForFunction(key => JSON.parse(localStorage.getItem(key))?.completed?.finish === 'gilded', saveKey);
       const priced = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), saveKey);
       assert.equal(priced.completed.price, 3 * priced.collection[0].price);
       assert.match(await page.locator('[data-action="sell"]').innerText(), new RegExp(String(priced.completed.price)));
@@ -64,6 +65,7 @@ try {
   await page.locator('[data-item-finish="chameleon"]').waitFor();
   await page.locator('.mg-product').filter({ has: page.locator('[data-item-finish="crystal"]') }).locator('[data-manage="inspect"]').click();
   await page.locator('.inspection-label').getByText(/Кристалл/).waitFor();
+  await page.waitForFunction(key => JSON.parse(localStorage.getItem(key))?.collection.length === 4, saveKey);
   await page.waitForTimeout(400);
   await page.reload();
   const reloaded = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), saveKey);

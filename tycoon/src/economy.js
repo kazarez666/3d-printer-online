@@ -2,6 +2,7 @@ export const ECONOMY = {
   startingCash: 1250,
   startingPla: 300,
   firstSaleBonus: 180,
+  catCollectionReward: 250,
   rewardMaterialGrams: 150,
   maxOfflineMilliseconds: 8 * 60 * 60 * 1000,
   lineQueueLimit: 100,

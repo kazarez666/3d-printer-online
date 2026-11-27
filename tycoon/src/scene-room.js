@@ -164,7 +164,6 @@ export function createRoom(parent, stage) {
     for (const z of [-1.43, 1.38]) box(room, .22, 1.89, .18, x, -1.21, z, graphite, .034);
     box(room, .21, .1, 2.87, x, -1.61, -.05, graphite, .034);
   }
-  contact(room, 0, -.025, .02, 5.2, 3.42, .77);
   contact(room, -2.28, -.023, -.78, 1.65, 1.97, .56);
   pegboard(room);
   wallShelf(room);

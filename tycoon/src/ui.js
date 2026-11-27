@@ -95,6 +95,7 @@ const errors = {
   full: ['В хранилище нет места', 'Storage is full'],
   invalid: ['Проверьте параметры операции', 'Check the operation settings'],
   duplicate: ['Эта награда уже получена', 'Reward already claimed'],
+  duplicateEdition: ['Этот вариант уже в коллекции', 'This edition is already in your collection'],
   missing: ['Изделия ещё не готовы', 'The items are not ready yet'],
   staff: ['Нужен сотрудник', 'A staff member is required'],
   occupied: ['Эта клетка уже занята', 'This tile is occupied'],

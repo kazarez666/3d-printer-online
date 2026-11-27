@@ -1,6 +1,7 @@
 5aa4bb64538326b2b58b1945e1cb0a17b348caaf70ece69b485e397717105f4b  ./3d-printer-tycoon-0.2.0-yandex.zip
 68e9402372c560387bebdaf01b0c0fb2cc6b9b5dcecd77313256d20498b2f424  ./3d-printer-tycoon-0.3.0-yandex.zip
 670700f461117468561c61ad850473b83dc8511ce737ffe1d53722ad6c30f0e9  ./3d-printer-tycoon-0.3.1-yandex.zip
+c1f558cec3965e827ac94f62456abca9f72cc2c9a882f4ebb91f0e0c3fbb93ff  ./3d-printer-tycoon-0.4.0-yandex.zip
 c55e6c5a8d7b2889c22d18b1a268f4fb3de434fd256d4f973073cb0147ad015c  ./3d-printer-tycoon-publication.zip
 17c7cd51d507fa2e0573ab6f1a8543051d5e07dec1c324fb2df42becf5f4e09c  ./3d-printer-tycoon-source.zip
 b6bcf06f10f2a1a22c00d770e8f0cc4b0594c7a115e5c829c14b260e6d8dd579  ./3d-printer-tycoon-yandex.zip

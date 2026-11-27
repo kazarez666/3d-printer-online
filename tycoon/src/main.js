@@ -16,9 +16,9 @@ import { createAudio } from './audio.js'
 import { icon, escape, thumbnail, navEntries, sectionCopy, actionError } from './ui.js'
 import { quickCatalogue, fullCatalogue, materialShop, printerShop, printPanel, sceneHud, stageFor, productFor, productName } from './dashboard.js'
 import { renderManagement, handleManagementClick, handleManagementChange, handleManagementDrag, productionBlockLabel } from './management.js'
+import { LOCAL_SAVE_KEY as saveKey, LEGACY_SAVE_KEY, parseProgress } from './progress.js'
 import { version } from '../package.json'
 
-const saveKey = '3d-printer-tycoon-v1'
 const validLocale = value => value === 'ru' ? 'ru' : 'en'
 const browserLocale = navigator.language.toLowerCase().startsWith('ru') ? 'ru' : 'en'
 const dom = document.querySelector('#app')
@@ -42,22 +42,22 @@ let pendingDraw = false
 let lastDraw = 0
 const rendered = new Map()
 
-function loadLocal() {
-  for (const key of [saveKey, saveKey + ':backup']) {
-    try {
-      const raw = localStorage.getItem(key)
-      if (raw) {
-        const saved = JSON.parse(raw)
-        if (saved && typeof saved.money === 'number') return saved
-      }
-    } catch { /* The second slot can recover an unreadable save. */ }
+function readLocal(key) {
+  try { return localStorage.getItem(key) } catch { return null }
+}
+
+function loadLocal(primary) {
+  for (const raw of [primary, readLocal(saveKey + ':backup'), readLocal(LEGACY_SAVE_KEY), readLocal(LEGACY_SAVE_KEY + ':backup')]) {
+    const saved = parseProgress(raw)
+    if (saved) return saved
   }
   return null
 }
 
-const saved = loadLocal()
+let observedLocal = readLocal(saveKey)
+const saved = loadLocal(observedLocal)
 let state = saved ? migrate(saved, Date.now()) : initialState(Date.now())
-if (!saved) state.settings.locale = browserLocale
+if (!state.settings.locale) state.settings.locale = browserLocale
 if (saved) report = offline(state, Date.now())
 
 const platform = createPlatform({
@@ -82,15 +82,46 @@ const money = value => '$' + fmt(value)
 const stageTitle = () => state.stage === 0 ? t('Домашняя мастерская', 'Home workshop') : t(stageFor(state).ru, stageFor(state).en)
 const helpers = { t, fmt, money, icon, thumbnail, now: Date.now(), navigate, inspect }
 
-function save(cloud = false) {
+function syncLocal() {
+  const raw = readLocal(saveKey)
+  if (raw === observedLocal) return false
+  observedLocal = raw
+  const latest = parseProgress(raw)
+  if (!latest) return false
+  const now = Date.now()
+  state = migrate(latest, now)
+  if (!state.settings.locale) state.settings.locale = browserLocale
+  if (pauseStarted !== null) pauseStarted = now
+  if (panel === 'inspect') {
+    inspection = state.collection.find(item => item.id === inspection?.id)
+    if (!inspection) panel = ''
+  }
+  if (state.stage < 1 && ['factory', 'staff'].includes(screen) || state.stage < 2 && screen === 'research') screen = 'print'
+  audio.configure(state.settings)
+  draw()
+  return true
+}
+
+function commitSave(cloud) {
+  // Read under the lock so a competing tab cannot replace a newer snapshot.
+  if (syncLocal()) return
   const record = { ...state, savedAt: Date.now() }
   try {
-    const existing = localStorage.getItem(saveKey)
-    if (existing) localStorage.setItem(saveKey + ':backup', existing)
-    localStorage.setItem(saveKey, JSON.stringify(record))
+    if (parseProgress(observedLocal)) localStorage.setItem(saveKey + ':backup', observedLocal)
+    const snapshot = JSON.stringify(record)
+    localStorage.setItem(saveKey, snapshot)
+    observedLocal = snapshot
     saveEnabled = true
   } catch { saveEnabled = false }
   if (cloud && platformReady) platform.save(record)
+}
+
+function save(cloud = false) {
+  if (!navigator.locks?.request) {
+    commitSave(cloud)
+    return
+  }
+  navigator.locks.request(saveKey, () => commitSave(cloud)).catch(() => commitSave(cloud))
 }
 
 function toast(text, error = false) {
@@ -114,18 +145,22 @@ function actionSuccess(type, result, payload) {
     return t('Изделие продано. Появился первый заказ!', 'Print sold. Your first order is available!')
   }
   if (type === 'sell') return t('Изделие продано', 'Print sold')
+  if (type === 'collect' && result.setReward) return t(`Набор собран. Награда ${money(result.setReward)}`, `Set complete. Reward ${money(result.setReward)}`)
   if (type === 'collect') return t('Изделие на полке', 'Print added to the shelf')
   if (type === 'take') return t('Изделие на складе', 'Print moved to storage')
   if (type === 'shipOrder') return t('Заказ отправлен', 'Order shipped')
   if (type === 'upgradeRoom') return t('Пора осваивать новое помещение!', 'Your new workspace is open!')
   if (type === 'reward') return t('Бонус получен', 'Bonus received')
-  if (type === 'selectModel') return state.tier ? t('Чертёж выбран', 'Blueprint selected') : ''
+  if (type === 'selectModel' || type === 'selectBlueprint') return state.tier ? t('Чертёж выбран', 'Blueprint selected') : ''
   return ''
 }
 
 function run(type, payload = {}) {
   if (adPending && type !== 'reward') return { ok: false }
-  customerActions++
+  if (syncLocal()) {
+    toast(t('Прогресс обновлён из другой вкладки. Повторите действие.', 'Progress updated from another tab. Try the action again.'))
+    return { ok: false }
+  }
   const now = pauseStarted ?? Date.now()
   const result = act(state, type, payload, now)
   if (!result.ok) {
@@ -133,6 +168,7 @@ function run(type, payload = {}) {
     toast(actionError(result.code, t), true)
     return result
   }
+  customerActions++
   audio.play(soundFor[type] || 'click')
   if ((type === 'buyPrinter' || type === 'usePrinter') && screen === 'printers') navigate('print')
   if (type === 'upgradeRoom') navigate(result.stage === 1 ? 'factory' : 'print')
@@ -151,7 +187,6 @@ function run(type, payload = {}) {
 function navigate(next) {
   if (!navEntries.some(([id]) => id === next)) return
   if (next === 'factory' && state.stage < 1 || next === 'staff' && state.stage < 1 || next === 'research' && state.stage < 2) return
-  customerActions++
   if (screen !== next) {
     audio.play('click')
     window.scrollTo(0, 0)
@@ -452,7 +487,7 @@ function dispatch(event) {
       toast(t(`Нужен чертёж и принтер ур. ${product.tier}`, `Requires blueprint and tier ${product.tier} printer`), true)
       return
     }
-    const result = run('selectModel', { id: product.id })
+    const result = run('selectBlueprint', { id: product.id })
     if (result.ok && screen === 'catalog') navigate('print')
   } else if (ui === 'settings' || ui === 'menu' || ui === 'expansion') setPanel(ui)
   else if (ui === 'close') setPanel('')
@@ -476,9 +511,7 @@ function change(event) {
   else if (id === 'quality-select') run('settings', { quality: value })
   else if (id === 'sound-volume' || id === 'music-volume') {
     const key = id === 'sound-volume' ? 'soundVolume' : 'musicVolume'
-    state.settings[key] = Number(value) / 100
-    audio.configure(state.settings)
-    save(true)
+    run('settings', { [key]: Number(value) / 100 })
   }
 }
 
@@ -540,6 +573,7 @@ document.addEventListener('keydown', event => {
   if (event.key.toLowerCase() === 'r') scene?.resetCamera()
 })
 window.addEventListener('resize', () => scene?.resize())
+window.addEventListener('storage', event => { if (event.key === saveKey) syncLocal() })
 document.addEventListener('visibilitychange', () => { if (document.hidden) save(true) })
 window.addEventListener('pagehide', () => save())
 window.setInterval(() => {
@@ -562,7 +596,7 @@ window.setInterval(() => {
   }
   refreshFrame()
 }, 120)
-window.setInterval(() => save(true), 10_000)
+window.setInterval(() => { if (!document.hidden) save(true) }, 10_000)
 
 function hasOfflineReport(report) {
   return report && (report.earned || report.produced || report.shipped || report.materialUsed ||
@@ -582,10 +616,12 @@ if (!sceneFailed) {
 }
 
 platform.init().then(({ locale: platformLocale, cloudState }) => {
+  syncLocal()
   if (cloudState && typeof cloudState.money === 'number' && customerActions === 0) {
-    const localTime = saved?.savedAt ?? saved?.lastSeen ?? 0
+    const local = parseProgress(observedLocal) ?? saved
+    const localTime = local?.savedAt ?? local?.lastSeen ?? 0
     const cloudTime = cloudState.savedAt ?? cloudState.lastSeen ?? 0
-    if (!saved || cloudTime > localTime) {
+    if (!local || cloudTime > localTime) {
       state = migrate(cloudState, Date.now())
       report = offline(state, Date.now())
       if (hasOfflineReport(report)) panel = 'offline'

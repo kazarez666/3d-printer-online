@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 import { act, initialState, INTRO_ORDERS } from '../src/sim.js';
 
 const baseURL = process.argv[2] ?? 'http://localhost:4173';
-const key = '3d-printer-tycoon-v1';
+import { LEGACY_SAVE_KEY, LOCAL_SAVE_KEY as key } from '../src/progress.js';
 const browser = await chromium.launch({
   executablePath: process.env.TYCOON_CHROMIUM,
   args: ['--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader'],
@@ -16,7 +16,7 @@ async function open(options, fixture) {
       if (sessionStorage.getItem('fixture')) return;
       localStorage.setItem(key, JSON.stringify(fixture));
       sessionStorage.setItem('fixture', '1');
-    }, { key, fixture });
+    }, { key: LEGACY_SAVE_KEY, fixture });
   }
   const page = await context.newPage();
   const errors = [];
@@ -44,6 +44,7 @@ try {
   await action(phone, 'print').tap();
   await phone.clock.fastForward(10_000);
   await action(phone, 'shipOrder').tap();
+  await phone.waitForFunction(key => JSON.parse(localStorage.getItem(key))?.stats.orders === 1, key);
   assert.equal((await read(phone)).stats.orders, 1);
   assert.equal(await phone.locator('.first-order-link').count(), 0);
   await phone.reload();
@@ -59,6 +60,7 @@ try {
   fixture.money = 60_000;
   fixture.reputation = 20;
   fixture.stock.pla = 0;
+  fixture.settings.quality = 'low';
   for (let tier = 1; tier <= 5; tier++) assert.ok(act(fixture, 'buyPrinter', { tier }, now).ok);
   fixture.version = 2;
   delete fixture.workshopIntroDone;
@@ -69,9 +71,10 @@ try {
   await guide.getByRole('button', { name: /Hire operator/ }).click();
   await guide.getByRole('button', { name: 'Prepare batch' }).click();
   await guide.getByRole('button', { name: 'Start line' }).click();
-  await guide.getByRole('button', { name: 'Buy PLA' }).click();
+  await guide.getByRole('button', { name: 'Buy PLA' }).press('Enter');
   await page.clock.fastForward(60_000);
   await guide.getByRole('button', { name: 'Ship batch' }).click();
+  await page.waitForFunction(key => JSON.parse(localStorage.getItem(key))?.workshopIntroDone, key);
   const saved = await read(page);
   assert.equal(saved.stage, 1);
   assert.equal(saved.stats.auto, 3);

@@ -372,8 +372,9 @@ export function createScene(canvas, options = {}) {
   const privateRoom = group(environment);
   const { room, lampLight } = createRoom(privateRoom, 0);
   batchStatic(room);
-  const transport = parcel(room, -3.12, -.028, .88, 1.07, .77, .63);
+  const transport = parcel(room, 0, -.028, .35, 2.18, 1.28, .88);
   transport.rotation.y = -.14;
+  transport.visible = false;
   const space = group(privateRoom);
   const bookcase = createCollection(environment);
   bookcase.root.visible = false;
@@ -405,6 +406,7 @@ export function createScene(canvas, options = {}) {
   let nozzleInitialized = false;
   let readyTime = -10;
   let unpackedTime = -5;
+  let awaitingFirstPrinter = false;
   let previousReady = false;
   let previousPrinting = false;
   let view = {};
@@ -528,24 +530,23 @@ export function createScene(canvas, options = {}) {
 
   function homeEquipment(nextTier, elapsed) {
     if (nextTier === tier) return;
-    if (tier >= 0) unpackedTime = elapsed;
+    unpackedTime = awaitingFirstPrinter && nextTier === 1 ? elapsed : -5;
+    if (nextTier) awaitingFirstPrinter = false;
     tier = nextTier;
     if (designer) designer.cleanup();
     releaseBatch(space);
     space.clear();
-    const printerTier = Math.max(1, tier);
-    printer = createPrinter(space, printerTier);
-    // Widening cabin models keep the same sightline while their usable bed still grows.
-    const scale = printerTier > 2 ? (printerTier === 4 ? .866 : .89) : 1;
-    printer.machine.scale.setScalar(scale);
-    designLift = group(printer.printStage);
-    particles = createReveal(printer.printStage);
-    activeLayer = createLayer(printer.printStage);
     designer = null;
     lastColor = null;
     lastPart = '';
     lastLayer = -1;
     nozzleInitialized = false;
+    printer = tier ? createPrinter(space, tier) : null;
+    if (!printer) return;
+    contact(printer.machine, 0, .001, .02, 5.2, 3.42, .77);
+    designLift = group(printer.printStage);
+    particles = createReveal(printer.printStage);
+    activeLayer = createLayer(printer.printStage);
   }
 
   function changePart(model, color, materialId, finish) {
@@ -572,6 +573,20 @@ export function createScene(canvas, options = {}) {
   function renderPrinter(now, elapsed, delta) {
     const nextTier = clamp(Number(view.tier ?? 0), 0, 5);
     homeEquipment(nextTier, elapsed);
+    lampLight.intensity = view.glow === false ? 2.6 : 7.2;
+    const unpackTime = elapsed - unpackedTime;
+    const installing = nextTier === 1 && unpackTime < .72 && !view.printing && !view.ready;
+    transport.visible = installing && unpackTime < .46;
+    if (transport.visible) {
+      transport.position.x = -2.65 * clamp((unpackTime - .23) / .23, 0, 1);
+      transport.position.y = -.028 + .48 * (1 - clamp(unpackTime / .19, 0, 1));
+    }
+    if (!printer) return;
+    const installedScale = tier > 2 ? (tier === 4 ? .866 : .89) : 1;
+    const assembly = installing ? clamp((unpackTime - .28) / .44, 0, 1) : 1;
+    printer.machine.visible = assembly > 0;
+    printer.machine.scale.setScalar(installedScale * (.62 + .38 * assembly));
+    printer.machine.position.y = -.023;
     const color = view.color ?? fallbackColor;
     const model = view.model ?? 'cat';
     if (lastColor !== color) {
@@ -580,11 +595,6 @@ export function createScene(canvas, options = {}) {
       activeLayer.material.color.set(color).lerp(new T.Color(0xffe8f8), .58);
     }
     changePart(model, color, view.material, view.finish);
-    lampLight.intensity = view.glow === false ? 2.6 : 7.2;
-    transport.visible = nextTier === 0 || elapsed - unpackedTime < .8;
-    transport.position.x = -3.13 - clamp((elapsed - unpackedTime) * 1.03, 0, .9) * Number(nextTier > 0);
-    const unpackTime = elapsed - unpackedTime;
-    printer.machine.position.y = unpackTime > 1 ? -.023 : -.023 + Math.sin(clamp(unpackTime, 0, 1) * Math.PI) * .105;
     if (view.ready && !previousReady) readyTime = elapsed;
     previousReady = Boolean(view.ready);
     if (view.printing && !previousPrinting) shownProgress = Math.max(0, view.progress ?? 0);
@@ -598,7 +608,8 @@ export function createScene(canvas, options = {}) {
     const lift = revealTime >= 0 ? Math.sin(clamp(revealTime / .56, 0, 1) * Math.PI) * .115 + .024 : 0;
     designLift.position.y = lift;
     designLift.rotation.y = view.ready ? Math.min(revealTime * .82, .68) : 0;
-    designer.product.visible = view.preview !== false || Boolean(view.ready) || isPrinting;
+    designer.product.visible = Boolean(view.ready) || isPrinting;
+    printer.shadow.visible = designer.product.visible;
     const exactLayer = shownProgress * TOP_LAYERS;
     const layerIndex = clamp(Math.floor(exactLayer), 0, TOP_LAYERS - 1);
     const section = designer.sections[layerIndex];
@@ -727,6 +738,7 @@ export function createScene(canvas, options = {}) {
   return {
     update(nextView = {}) {
       view = nextView;
+      if (view.tier === 0) awaitingFirstPrinter = true;
       reportedAt = timestamp();
       const collectionKey = view.mode === 'collection' ? view.collection?.map(item => `${item.model}/${item.slot}/${item.color}/${item.finish}`).join('|') : '';
       const signature = `${view.tier}/${view.stage}/${view.mode}/${view.model}/${view.color}/${view.material}/${view.finish}/${view.ready}/${view.printing}/${view.paused}/${view.glow}/${view.collectionModel}/${collectionKey}/${view.inspect}`;

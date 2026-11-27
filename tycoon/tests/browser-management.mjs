@@ -3,16 +3,18 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { act, initialState } from '../src/sim.js';
+import { LOCAL_SAVE_KEY as saveKey } from '../src/progress.js';
 
 const baseURL = process.argv[2] ?? 'http://localhost:4192';
 const captureDirectory = process.argv[3];
-const saveKey = '3d-printer-tycoon-v1';
+
 const browser = await chromium.launch({
   executablePath: process.env.TYCOON_CHROMIUM || undefined,
   args: ['--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader'],
 });
 
-const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, locale: 'en-US' });
+const viewport = captureDirectory ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
+const page = await browser.newPage({ viewport, locale: 'en-US' });
 page.setDefaultTimeout(30000);
 const errors = [];
 page.on('pageerror', (error) => errors.push(error.message));
@@ -27,7 +29,7 @@ game.reputation = 105;
 for (let tier = 1; tier <= 5; tier++) assert.ok(act(game, 'buyPrinter', { tier }, saveTime - 10000).ok);
 assert.ok(act(game, 'print', {}, saveTime - 10000).ok);
 assert.ok(act(game, 'sell', {}, saveTime).ok);
-assert.ok(act(game, 'settings', { locale: 'en', sound: false, music: false }, saveTime).ok);
+assert.ok(act(game, 'settings', { locale: 'en', sound: false, music: false, quality: captureDirectory ? 'auto' : 'low' }, saveTime).ok);
 
 const find = (selector) => page.locator(selector + ':visible').first();
 const click = (selector) => find(selector).click();
@@ -65,14 +67,17 @@ try {
   await section('factory');
   await click('[data-manage="buildPick"][data-id="rack"]');
   await click('[data-manage="tile"][data-x="3"][data-y="2"]');
+  await page.waitForFunction(key => JSON.parse(localStorage.getItem(key))?.equipment.some(device => device.x === 3 && device.y === 2), saveKey);
   const rack = (await readSave()).equipment.find((device) => device.x === 3 && device.y === 2);
   assert.equal(rack.type, 'rack');
   await click(`[data-manage="tile"][data-id="${rack.id}"]`);
   await click('[data-manage="tile"][data-x="2"][data-y="2"]');
+  await page.waitForFunction(([key, id]) => JSON.parse(localStorage.getItem(key))?.equipment.some(device => device.id === id && device.x === 2), [saveKey, rack.id]);
   assert.ok((await readSave()).equipment.some((device) => device.id === rack.id && device.x === 2));
 
   await click('[data-manage="factoryTab"][data-tab="lines"]');
   await click(`[data-manage="createLine"][data-id="${starter.id}"]`);
+  await waitState([{ key: 'lines.0.printer', value: starter.id }]);
   const line = (await readSave()).lines.find((entry) => entry.printer === starter.id);
   await find(`[data-manage-field="repeat"][data-id="${line.id}"]`).uncheck();
   await find(`[data-manage-field="lineModel"][data-id="${line.id}"]`).selectOption('duck');
@@ -98,6 +103,7 @@ try {
   await waitState([{ key: 'staff.manager', value: 1 }]);
   await section('research');
   await click(actButton('research', 'speed'));
+  await waitState([{ key: 'research.0', value: 'speed' }]);
   assert.ok((await readSave()).research.includes('speed'));
 
   await section('factory');

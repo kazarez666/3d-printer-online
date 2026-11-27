@@ -36,10 +36,11 @@ function card(product, state, h) {
   const { t } = h
   const locked = !isUnlocked(state, product)
   const picked = state.model === product.id
+  const switchesPrinter = !locked && product.tier > state.activeTier
   return `<button class="blueprint-card ${picked ? 'selected' : ''} ${locked ? 'locked' : ''} rarity-${rarityClass(product.rarity)}" data-ui="choose-model" data-id="${product.id}" type="button" ${locked ? 'aria-disabled="true"' : ''} ${picked ? 'aria-pressed="true"' : ''}>
     <div class="blueprint-preview">${thumbnail(product.id)}<span class="blueprint-tag">${locked ? icon('lock', 13) : picked ? icon('check', 13) : `<i></i>`}</span></div>
     <span class="blueprint-name">${escape(productName(product, t))}</span>
-    <span class="blueprint-meta">${locked ? t(`Принтер ур. ${product.tier}`, `Tier ${product.tier} printer`) : `${product.seconds} ${t('с', 's')} <i></i> ${product.grams} ${t('г','g')}`}</span>
+    <span class="blueprint-meta">${locked || switchesPrinter ? t(`Принтер ур. ${product.tier}`, `Tier ${product.tier} printer`) : `${product.seconds} ${t('с', 's')} <i></i> ${product.grams} ${t('г','g')}`}</span>
   </button>`
 }
 
@@ -153,7 +154,7 @@ export function printPanel(state, h) {
   const notInstalled = state.tier === 0
   const starter = printerFor(1)
   const color = state.job?.color ?? ready?.color ?? state.color ?? product.color
-  const editable = !busy && !ready
+  const editable = !notInstalled && !busy && !ready
   const quality = state.qualityMode || 'standard'
   const tier = state.activeTier || state.tier || 1
   const estimate = estimatePrint(state, product.id, material.id, tier, quality, h.now)
@@ -207,7 +208,7 @@ export function sceneHud(state, h, mode) {
   const { t } = h
   const selected = printerFor(state.activeTier || state.tier)
   const status = state.job ? ['Печать идёт','Printing'] : state.completed ? ['Печать завершена','Print complete'] :
-    state.tier ? ['Предпросмотр модели','Model preview'] : ['Ожидает установки','Awaiting installation']
+    state.tier ? ['Готов к печати','Ready to print'] : ['Ожидает установки','Awaiting installation']
   return `<div class="scene-top"><div class="scene-ident">
     <span class="scene-device">${icon('printer', 16)} ${mode === 'collection' ? t('Коллекционная полка','Collection shelf') : mode === 'factory' ? escape(t(stageFor(state).ru, stageFor(state).en)) : escape(t(selected.ru, selected.en))}</span>
     ${mode === 'printer' ? `<span class="scene-status ${state.job ? 'busy' : ''} ${state.tier ? 'online' : ''}"><i></i>${t(...status)}</span>` : ''}</div>

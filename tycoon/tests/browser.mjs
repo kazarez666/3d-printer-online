@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
+import { LOCAL_SAVE_KEY } from '../src/progress.js';
 
 const baseURL = process.argv[2] ?? 'http://localhost:4173';
 const captureDirectory = process.argv[3];
@@ -101,7 +102,7 @@ async function settings(page) {
 }
 
 async function saveData(page) {
-  const state = await page.evaluate(() => JSON.parse(localStorage.getItem('3d-printer-tycoon-v1')));
+  const state = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), LOCAL_SAVE_KEY);
   assert.ok(state?.version, 'the game wrote a versioned local save');
   return state;
 }

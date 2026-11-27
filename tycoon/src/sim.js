@@ -14,7 +14,7 @@ const stockLimit = 1000000;
 const ore = 'pla';
 const defaultColor = MATERIALS[0].colors[0];
 export const INTRO_ORDERS = {
-  first: { id: 'first-customer', model: 'cat', kind: 'personal', qty: 1, pay: 225, minQuality: 60 },
+  first: { id: 'first-customer', model: 'cat', kind: 'personal', qty: 1, pay: 500, minQuality: 60 },
   workshop: { id: 'workshop-batch', model: 'duck', kind: 'wholesale', qty: 3, pay: 750, minQuality: 65 },
 };
 const guideOrderIds = new Set(Object.values(INTRO_ORDERS).map((order) => order.id));
@@ -180,13 +180,13 @@ export function migrate(raw, now = Date.now()) {
   }
   s.completed = itemFrom(raw.completed);
   s.job = s.completed ? null : jobFrom(raw.job, now);
-  s.orders = array(raw.orders).slice(0, 8).filter((entry) => entry && products.has(entry.model) && entry.id != null)
+  s.orders = array(raw.orders).slice(0, 10).filter((entry) => entry && products.has(entry.model) && entry.id != null)
     .map((entry) => ({
       id: String(entry.id),
       model: entry.model,
       kind: ['personal', 'wholesale', 'corporate'].includes(entry.kind) ? entry.kind : 'personal',
       qty: integer(entry.qty, 1, 100),
-      pay: integer(entry.pay, 1, 10000000),
+      pay: entry.id === INTRO_ORDERS.first.id ? INTRO_ORDERS.first.pay : integer(entry.pay, 1, 10000000),
       minQuality: integer(entry.minQuality, 1, 100, 60),
       ...(entry.color != null ? { color: integer(entry.color, 0, 0xffffff, defaultColor) } : {}),
       expires: guideOrderIds.has(String(entry.id)) ? guideDeadline : bounded(entry.expires, 0, now + 86400000, now),
@@ -313,9 +313,9 @@ export function getResearchCost(s, id) {
   return item ? Math.round(item.cost * Math.max(0.72, 1 - workerCount(s, 'engineer') * 0.08 - count(s, 'lab') * 0.07)) : 0;
 }
 
-export function orderEligible(s, order) {
+export function orderEligible(s, order, includeBench = true) {
   if (!order) return [];
-  const items = s.completed ? [...s.inventory, s.completed] : s.inventory;
+  const items = includeBench && s.completed ? [...s.inventory, s.completed] : s.inventory;
   return items.filter((item) => item.model === order.model && item.quality >= order.minQuality && (order.color == null || item.color === order.color));
 }
 
@@ -376,7 +376,10 @@ function addOrders(s, now) {
   if (!s.tier) return false;
   const old = s.orders.length;
   s.orders = s.orders.filter((order) => order.expires > now);
-  const target = [3, 4, 4, 5, 6][s.stage];
+  const corporateTarget = Math.max(0, s.stage - 2);
+  const regularTarget = [3, 4, 4, 5, 6][s.stage] - corporateTarget;
+  let corporateOpen = s.orders.filter(order => order.kind === 'corporate').length;
+  let regularOpen = s.orders.filter(order => order.kind !== 'corporate' && !guideOrderIds.has(order.id)).length;
   const possible = PRODUCTS.filter((product) => isUnlocked(s, product));
   const preferred = possible.filter((product) => product.tier === s.tier && (!product.materials?.length || product.materials.includes(ore)));
   let added = false;
@@ -386,13 +389,13 @@ function addOrders(s, now) {
     s.orders.unshift({ ...guided, expires: guideDeadline });
     added = true;
   }
-  while (s.orders.length < target && possible.length) {
+  while (possible.length && (corporateOpen < corporateTarget || regularOpen < regularTarget)) {
     const idx = s.nextId + s.stats.orders + s.orders.length;
     const remaining = preferred.filter((product) => !s.orders.some((order) => order.model === product.id));
     const candidates = remaining.length ? remaining : possible.filter((product) => !s.orders.some((order) => order.model === product.id));
     const pool = candidates.length ? candidates : possible;
     const product = pool[idx % pool.length];
-    const offerCorporate = s.stage >= 3 && s.orders.filter((order) => order.kind === 'corporate').length < s.stage - 2;
+    const offerCorporate = corporateOpen < corporateTarget;
     const offerWholesale = s.stage >= 1 && s.orders.filter((order) => order.kind === 'wholesale').length < s.stage + 1;
     const kind = offerCorporate ? 'corporate' : offerWholesale ? 'wholesale' : 'personal';
     const qty = kind === 'corporate' ? 18 + (idx % 4) * 6
@@ -406,6 +409,8 @@ function addOrders(s, now) {
       minQuality, kind, ...(color == null ? {} : { color }),
       expires: now + (kind === 'personal' ? 45 : kind === 'wholesale' ? 90 : 150) * 60 * 1000,
     });
+    if (offerCorporate) corporateOpen++;
+    else regularOpen++;
     added = true;
   }
   return added || old !== s.orders.length;
@@ -544,13 +549,13 @@ export function getCollectionSets(s) {
   }
   return [...groups.values()].map((entry) => ({
     ...entry,
-    reward: 250 + entry.total * 350,
+    reward: entry.id === 'cats' ? ECONOMY.catCollectionReward : 250 + entry.total * 350,
     claimed: s.setRewards.includes(entry.id),
   }));
 }
 
 function shelve(s, item) {
-  if (s.collection.some((entry) => editionKey(entry) === editionKey(item))) return fail('duplicate');
+  if (s.collection.some((entry) => editionKey(entry) === editionKey(item))) return fail('duplicateEdition');
   const newModel = !s.collection.some(entry => entry.model === item.model);
   const vacant = Array.from({ length: shelfCapacity(s) }, (_, index) => index)
     .find((slot) => !s.collection.some((entry) => slot === entry.slot));
@@ -568,10 +573,10 @@ function shelve(s, item) {
   return pass({ item, setReward: 0 });
 }
 
-function finishOrder(s, id, now) {
+function finishOrder(s, id, now, includeBench = true) {
   const order = named(s.orders, id);
   if (!order || order.expires <= now) return fail('missing');
-  const items = orderEligible(s, order)
+  const items = orderEligible(s, order, includeBench)
     .sort((a, b) => finishFor(a.finish).premium - finishFor(b.finish).premium).slice(0, order.qty);
   if (items.length < order.qty) return fail('missing', { needed: order.qty, available: items.length });
   const sent = new Set(items.map((item) => item.id));
@@ -645,10 +650,15 @@ function applyAction(s, type, payload, now) {
       }
       return pass({ tier });
     }
+    case 'selectBlueprint':
     case 'selectModel': {
       if (s.job || s.completed) return fail('busy');
       const product = products.get(id);
-      if (!isUnlocked(s, product) || product.tier > s.activeTier) return fail('locked');
+      if (!isUnlocked(s, product)) return fail('locked');
+      if (product.tier > s.activeTier) {
+        if (type !== 'selectBlueprint') return fail('locked');
+        s.activeTier = product.tier;
+      }
       s.model = product.id;
       if (!availableMaterial(product, materials.get(s.material), s.activeTier)) {
         const material = MATERIALS.find((entry) => availableMaterial(product, entry, s.activeTier));
@@ -981,7 +991,7 @@ function shipAutomatic(s, line, now) {
     s.money -= paid;
     s.stats.autoCosts += paid;
     if (target && (workerCount(s, 'manager') || has(s, 'logistics'))) {
-      const result = finishOrder(s, target.id, now);
+      const result = finishOrder(s, target.id, now, false);
       if (result.ok) s.stats.autoRevenue += result.earned;
     }
   } else {
