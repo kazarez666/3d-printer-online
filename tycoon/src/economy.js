@@ -33,6 +33,10 @@ export function salePrice(product, material, quality, finishId) {
   return Math.round(base * (1 + finishFor(finishId).premium));
 }
 
+export function filamentCost(material, grams) {
+  return grams > 0 ? Math.max(1, Math.ceil(material.cost / material.grams * grams)) : 0;
+}
+
 export function finishOdds(mode) {
   const weights = Object.hasOwn(finishWeights, mode) ? finishWeights[mode] : finishWeights.standard;
   return FINISHES.map((finish, index) => ({ ...finish, chance: weights[index] }));

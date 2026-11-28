@@ -246,7 +246,7 @@
     border-radius: 12px;
     background: var(--mg-panel);
 }
-.management .mg-order-visual { display: grid; place-items: center; border: 1px solid #94bca620; border-radius: 8px; background: radial-gradient(circle, #3760524a, #151f2c 75%); min-height: 91px; }
+.management .mg-order-visual { display: grid; align-self: start; place-items: center; border: 1px solid #94bca620; border-radius: 8px; background: radial-gradient(circle, #3760524a, #151f2c 75%); min-height: 91px; }
 .management .mg-order-visual .product-thumb { width: 83px; height: 83px; }
 .management .mg-order-body { min-width: 0; display: grid; gap: 5px; }
 .management .mg-order-body h3 small { color: var(--mg-accent); font-weight: 640; }
@@ -255,6 +255,23 @@
 .management .mg-meta .mg-icon svg { width: 13px; height: 13px; }
 .management .mg-order-actions { display: grid; gap: 8px; justify-items: end; }
 .management .mg-order-actions strong { color: var(--mg-accent); font-size: 1.14rem; }
+.management .mg-order-plan {
+    display: grid;
+    gap: 5px;
+    padding: 8px 10px;
+    border: 1px solid var(--mg-line);
+    border-radius: 7px;
+    background: var(--mg-panel-deep);
+    font-size: .75rem;
+    color: var(--mg-muted);
+}
+.management .mg-order-plan-machine { display: flex; align-items: center; gap: 5px; color: var(--mg-ink); font-weight: 640; }
+.management .mg-order-plan-machine .mg-icon svg { width: 14px; height: 14px; }
+.management .mg-order-plan dl { display: grid; gap: 4px; margin: 0; }
+.management .mg-order-plan dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 2px 10px; flex-wrap: wrap; }
+.management .mg-order-plan dd { margin: 0; color: var(--mg-ink); font-weight: 620; }
+.management .mg-order-plan [data-order-plan-profit] { color: var(--mg-accent); }
+.management .mg-order-plan [data-order-plan-profit].mg-warning { color: #ffbf85; }
 .management .mg-room-offer {
     display: grid;
     align-items: center;
@@ -389,7 +406,7 @@
     .management .mg-order { grid-template-columns: 65px minmax(0, 1fr); gap: 8px; }
     .management .mg-order-visual { min-height: 63px; }
     .management .mg-order-visual .product-thumb { width: 61px; height: 61px; }
-    .management .mg-order-actions { grid-column: 2; display: flex; justify-content: space-between; align-items: center; }
+    .management .mg-order-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; }
     .management .mg-room-offer { grid-template-columns: 47px minmax(0, 1fr); gap: 9px; padding: 10px; }
     .management .mg-room-symbol { width: 47px; height: 47px; }
     .management .mg-room-action { grid-column: 2; }

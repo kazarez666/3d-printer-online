@@ -135,7 +135,8 @@ function toast(text, error = false) {
 const soundFor = {
   buyPrinter: 'unlock', buyMaterial: 'buy', print: 'start', sell: 'sell', take: 'collect', collect: 'collect',
   shipOrder: 'order', upgradeRoom: 'unlock', hire: 'buy', build: 'buy', research: 'unlock', claimAchievement: 'rare',
-  createLine: 'line', launchWorkshopBatch: 'line', toggleLine: 'line', reward: 'rare'
+  createLine: 'line', launchWorkshopBatch: 'line', launchOrderBatch: 'line', launchOrderPrint: 'start',
+  toggleLine: 'line', reward: 'rare'
 }
 
 function actionSuccess(type, result, payload) {
@@ -150,6 +151,8 @@ function actionSuccess(type, result, payload) {
   if (type === 'take') return t('Изделие на складе', 'Print moved to storage')
   if (type === 'shipOrder') return t('Заказ отправлен', 'Order shipped')
   if (type === 'launchWorkshopBatch') return t('Первая партия запущена', 'First batch started')
+  if (type === 'launchOrderBatch') return t('Партия для заказа запущена', 'Order batch started')
+  if (type === 'launchOrderPrint') return t('Печать для заказа запущена', 'Print for order started')
   if (type === 'upgradeRoom') return t('Пора осваивать новое помещение!', 'Your new workspace is open!')
   if (type === 'reward') return t('Бонус получен', 'Bonus received')
   if (type === 'selectModel' || type === 'selectBlueprint') return state.tier ? t('Чертёж выбран', 'Blueprint selected') : ''
@@ -165,6 +168,7 @@ function run(type, payload = {}) {
   const now = pauseStarted ?? Date.now()
   const result = act(state, type, payload, now)
   if (!result.ok) {
+    if (type === 'launchOrderBatch' || type === 'launchOrderPrint') draw()
     audio.play('error')
     toast(actionError(result.code, t), true)
     return result
@@ -172,6 +176,8 @@ function run(type, payload = {}) {
   customerActions++
   audio.play(soundFor[type] || 'click')
   if ((type === 'buyPrinter' || type === 'usePrinter') && screen === 'printers') navigate('print')
+  if (type === 'launchOrderPrint') navigate('print')
+  if (type === 'take' && payload.returnToOrders === 'true') navigate('orders')
   if (type === 'upgradeRoom') navigate(result.stage === 1 ? 'factory' : 'print')
   if (type === 'settings') {
     audio.configure(state.settings)

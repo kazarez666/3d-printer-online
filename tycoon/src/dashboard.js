@@ -1,7 +1,7 @@
 import { PRODUCTS } from './products.js'
 import { INTRO_ORDERS, PRINTERS, MATERIALS, STAGES, isUnlocked, estimatePrint, orderEligible } from './sim.js'
 import { icon, thumbnail, colorHex, rarityClass, escape } from './ui.js'
-import { finishFor, finishOdds } from './economy.js'
+import { filamentCost, finishFor, finishOdds, salePrice } from './economy.js'
 
 const rarityName = {
   common: ['Обычный', 'Common'], uncommon: ['Необычный', 'Uncommon'], rare: ['Редкий', 'Rare'],
@@ -141,6 +141,17 @@ function describeFinishOdds(mode, h) {
   </details>`
 }
 
+function describeSaleEstimate(product, material, estimate, h) {
+  const { t, money } = h
+  const price = salePrice(product, material, estimate.quality, 'standard')
+  const cost = filamentCost(material, estimate.grams)
+  return `<dl class="sale-estimate" data-sale-estimate>
+    <div><dt>${t('Обычная продажа', 'Standard sale')}</dt><dd data-sale-price>${money(price)}</dd></div>
+    <div><dt>${t('Стоимость пластика', 'Filament cost')}</dt><dd data-sale-cost>≈${money(cost)}</dd></div>
+    <div class="sale-profit"><dt>${t('Прибыль', 'Profit')}</dt><dd data-sale-profit>≈${money(price - cost)}</dd></div>
+  </dl>`
+}
+
 export function printPanel(state, h) {
   const { t, money, fmt } = h
   const product = productFor(state.job?.model || state.completed?.model || state.model)
@@ -148,7 +159,10 @@ export function printPanel(state, h) {
   const ready = state.completed
   const finish = finishFor(ready?.finish)
   const firstOrder = state.orders.find(order => order.id === INTRO_ORDERS.first.id)
-  const canShipFirst = ready && orderEligible(state, firstOrder).some(item => item.id === ready.id)
+  const linkedOrder = ready?.orderId && state.orders.find(order => order.id === ready.orderId && order.expires > h.now)
+  const relevantOrder = linkedOrder || firstOrder
+  const eligible = orderEligible(state, relevantOrder)
+  const canShip = ready && relevantOrder && eligible.length >= relevantOrder.qty && eligible.some(item => item.id === ready.id)
   const busy = Boolean(state.job)
   const stock = state.stock[material.id] || 0
   const notInstalled = state.tier === 0
@@ -185,20 +199,21 @@ export function printPanel(state, h) {
       <div class="segments" role="group" aria-label="${t('Режим печати','Print mode')}">
         ${modes.map(([value, ru, en]) => `<button type="button" class="${quality === value ? 'selected' : ''}" data-action="setQualityMode" data-id="${value}" aria-pressed="${quality === value}" ${editable ? '' : 'disabled'}>${t(ru, en)}</button>`).join('')}
       </div>
+      ${state.stats.printed > 0 && editable && estimate ? describeSaleEstimate(product, material, estimate, h) : ''}
       ${state.stats.printed > 0 && editable ? describeFinishOdds(quality, h) : ''}
     </div>
     <div class="control-action">
       ${notInstalled ? `<button class="primary" data-action="buyPrinter" data-tier="1" type="button">${icon('truck', 21)} <span>${t('Купить первый принтер','Buy your first printer')}</span><b>${money(starter.cost)}</b></button>
           <p class="control-context">${icon('info', 14)} ${t('Принтер поставят на рабочий стол','The printer will be set up on your workbench')}</p>` :
         ready ? `<div class="completed-banner">${icon('check', 19)} <span><b>${t('Изделие готово','Print complete')}</b><small>${t('Качество', 'Quality')} ${ready.quality}%</small></span></div>
-          ${canShipFirst ? `<button class="primary" data-action="shipOrder" data-id="${firstOrder.id}" type="button">${icon('truck', 21)} <span>${t('Отправить первый заказ','Ship first order')}</span><b>${money(firstOrder.pay)}</b></button>` : ''}
-          <button class="${canShipFirst ? 'secondary order-sell' : 'primary'}" data-action="sell" type="button">${icon('coin', canShipFirst ? 15 : 21)} <span>${t('Продать изделие','Sell print')}</span><b>${money(ready.price)}</b></button>
-          <div class="completed-actions"><button type="button" class="secondary" data-action="collect">${icon('archive', 15)} ${t('На полку','To shelf')}</button><button type="button" class="secondary" data-action="take">${icon('package', 15)} ${t('На склад','To storage')}</button></div>` :
+          ${canShip ? `<button class="primary" data-action="shipOrder" data-id="${escape(relevantOrder.id)}" type="button">${icon('truck', 21)} <span>${relevantOrder === firstOrder ? t('Отправить первый заказ','Ship first order') : t('Отправить заказ','Ship order')}</span><b>${money(relevantOrder.pay)}</b></button>` : ''}
+          <button class="${canShip ? 'secondary order-sell' : 'primary'}" data-action="sell" type="button">${icon('coin', canShip ? 15 : 21)} <span>${t('Продать изделие','Sell print')}</span><b>${money(ready.price)}</b></button>
+          <div class="completed-actions"><button type="button" class="secondary" data-action="collect">${icon('archive', 15)} ${t('На полку','To shelf')}</button><button type="button" class="secondary" data-action="take" ${linkedOrder ? 'data-return-to-orders="true"' : ''}>${icon('package', 15)} ${t('На склад','To storage')}</button></div>` :
         busy ? `<div class="progress-box"><div><span>${icon('layers',17)} ${t('Печать идёт','Printing')}</span><b data-progress-number>0%</b></div><div class="progress-track" role="progressbar" aria-label="${t('Прогресс печати','Print progress')}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i data-progress-bar></i></div><p data-progress-detail></p></div>` :
         `<button class="primary" data-action="print" type="button">${icon('play', 22)} <span>${t('Начать печать','Start printing')}</span><b>${shownSeconds} ${t('с', 's')}</b></button>
          <p class="control-context">${icon('info', 14)} ${state.tutorial === 1 ? t('Запустите пробную печать','Start your first test print') : t('Пробел для запуска печати','Press Space to start printing')}</p>`}
-      ${firstOrder && !busy && !canShipFirst ? `<button class="first-order-link" type="button" data-nav="orders">
-        ${icon('clipboard', 19)} <span><strong>${t('Первый заказ','First order')}</strong><small>${escape(productName(productFor(firstOrder.model), t))} ×${firstOrder.qty} · ${money(firstOrder.pay)}</small></span>
+      ${relevantOrder && !busy && !canShip ? `<button class="first-order-link" type="button" data-nav="orders">
+        ${icon('clipboard', 19)} <span><strong>${relevantOrder === firstOrder ? t('Первый заказ','First order') : t('К заказам','Back to orders')}</strong><small>${escape(productName(productFor(relevantOrder.model), t))} ×${relevantOrder.qty} · ${linkedOrder ? t(`Готово ${eligible.length} / ${linkedOrder.qty}`, `Ready ${eligible.length} / ${linkedOrder.qty}`) : money(relevantOrder.pay)}</small></span>
         ${icon('chevron', 15)}
       </button>` : ''}
     </div>`

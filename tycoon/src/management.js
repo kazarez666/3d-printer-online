@@ -164,20 +164,111 @@ function ordersView(s, h) {
         ${available.length ? `<div class="mg-order-list">${available.map(order => orderCard(order, s, h)).join('')}</div>` : blank(h, 'box', h.t('Сейчас заказов нет', 'No orders right now'), h.t('Новые заказы появятся с развитием бизнеса.', 'New orders will arrive as your business grows.'))}`;
 }
 
+function orderPlanEstimate(plan, h) {
+    const { kind, material, mode, tier, quality, grams, seconds, materialCost, payrollCost, profit } = plan;
+    if (!material || !plan.qty) return '';
+    const filament = simulation.MATERIALS.find(entry => entry.id === material);
+    const printer = simulation.PRINTERS[tier - 1];
+    const setting = simulation.PRINT_MODES[mode];
+    const duration = seconds < 60
+        ? `${h.fmt(Math.ceil(seconds))} ${h.t('с', 's')}`
+        : `${h.fmt(Math.ceil(seconds / 60))} ${h.t('мин', 'min')}`;
+    const printCost = kind === 'batch' ? h.t('Пластик и работа', 'Filament and labor') : h.t('Стоимость пластика', 'Filament cost');
+    const costs = h.money(materialCost + payrollCost);
+    const processor = kind === 'batch' ? h.t('Принтер цеха', 'Workshop printer') : h.t('Личный принтер', 'Personal printer');
+    const planTitle = plan.qty < plan.missing ? `<span>${h.t('Следующая печать', 'Next print')}</span>` : '';
+    const estimateProfit = Number.isFinite(profit)
+        ? `<div><dt>${h.t('Останется после допечатки', 'Order payout after remaining costs')}</dt><dd data-order-plan-profit${profit < 0 ? ' class="mg-warning"' : ''}>≈ ${h.money(profit)}</dd></div>`
+        : '';
+    return `<div class="mg-order-plan" data-order-estimate="${kind}">${planTitle}<div class="mg-order-plan-machine">${icon(h, 'printer')}<span>${processor} · ${esc(h.t(printer.ru, printer.en))}</span></div>
+        <dl><div><dt>${h.t('Пластик', 'Filament')}</dt><dd>${esc(h.t(filament.ru, filament.en))} · ${h.fmt(grams)} ${h.t('г', 'g')}</dd></div>
+        <div><dt>${h.t('Печать', 'Print')}</dt><dd>${esc(h.t(setting.ru, setting.en))} · ${h.fmt(quality)}% · ≈ ${duration}</dd></div>
+        <div><dt>${printCost}</dt><dd data-order-plan-cost>≈ ${costs}</dd></div>${estimateProfit}</dl></div>`;
+}
+
+function orderPlanAction(plan, order, h) {
+    const { kind, code, qty } = plan;
+    if (!code && kind) {
+        const print = kind === 'batch'
+            ? h.t(`Напечатать ещё ${h.fmt(qty)}`, `Print ${h.fmt(qty)} more`)
+            : h.t('Напечатать 1 шт.', 'Print 1 item');
+        const action = kind === 'batch' ? 'launchOrderBatch' : 'launchOrderPrint';
+        const { material, mode, tier, printer, color, grams, materialCost, payrollCost } = plan;
+        const params = { id: order.id, qty, material, mode, tier, color, grams, 'material-cost': materialCost, 'payroll-cost': payrollCost };
+        if (printer) params.printer = printer;
+        return [simButton(action, `${icon(h, 'printer')}${print}`, params, { primary: true }), ''];
+    }
+    const go = (page, ru, en) => manageButton('go', h.t(ru, en), { page });
+    switch (code) {
+        case 'queued': {
+            const { line } = plan;
+            if (!line) return [go('print', 'К принтеру', 'Go to printer'), ''];
+            const button = manageButton('go', h.t('К линии', 'Go to line'), { page: 'factory', tab: 'lines' });
+            const detail = !line.running ? productionBlockLabel('paused', h) : line.blocked ? productionBlockLabel(line.blocked, h) : '';
+            return [button, detail];
+        }
+        case 'busy':
+            return [go('print', 'К принтеру', 'Go to printer'), h.t('Завершите текущую работу на личном принтере.', 'Finish the current work at your personal printer.')];
+        case 'materials': {
+            const grams = h.fmt(plan.shortage);
+            return [go('materials', 'В магазин пластика', 'Go to filament shop'), h.t(`Не хватает ${grams} г пластика.`, `You need ${grams} g more filament.`)];
+        }
+        case 'full':
+            return [go('warehouse', 'На склад', 'Go to warehouse'), h.t('Освободите место на складе для партии.', 'Make room in the warehouse for this batch.')];
+        case 'staff':
+            return [go('staff', 'К персоналу', 'Go to staff'), h.t('Для партии нужен свободный оператор.', 'The batch needs an available operator.')];
+        case 'quality':
+            return [go('printers', 'К принтерам', 'Go to printers'), h.t('Доступные настройки не дают нужного качества.', 'Available settings fall short of the required quality.')];
+        case 'locked':
+            return [go('catalog', 'К чертежам', 'Go to blueprints'), h.t('Нужен доступный чертёж и подходящий принтер.', 'An unlocked blueprint and a compatible printer are needed.')];
+        case 'expired':
+            return ['', h.t('Срок заказа истёк.', 'The order has expired.')];
+        default:
+            return ['', ''];
+    }
+}
+
 function orderCard(order, s, h) {
     const product = productsById.get(order.model);
     const name = itemName(product, h);
     const qty = order.qty || 1;
-    const stocked = simulation.orderEligible(s, order).length;
-    const available = Math.min(qty, stocked);
-    const completed = available >= qty;
     const first = order.id === simulation.INTRO_ORDERS.first.id;
     const workshop = order.id === simulation.INTRO_ORDERS.workshop.id;
+    const plan = first || workshop ? null : simulation.getOrderPrintPlan(s, order, h.now);
+    const available = plan?.available ?? Math.min(qty, simulation.orderEligible(s, order).length);
+    const completed = available >= qty && plan?.code !== 'expired';
     const kind = first ? h.t('Первый заказ', 'First order') : workshop ? h.t('Первая партия', 'First batch') : label(orderNames[order.kind], h);
-    let progressAction = manageButton('printOrder', `${icon(h, 'printer')}${h.t('Выбрать модель', 'Select model')}`, { id: order.id }, { disabled: Boolean(s.job || s.completed) });
-    if (workshop) progressAction = manageButton('go', h.t('К линии', 'Go to production'), { page: 'factory' });
-    if (completed) progressAction = simButton('shipOrder', `${icon(h, 'truck')}${h.t('Отправить', 'Ship order')}`, { id: order.id }, { primary: true });
-    return `<article class="mg-order"><div class="mg-order-visual">${h.thumbnail(order.model, name, order.color)}</div><div class="mg-order-body"><div class="mg-meta"><span class="mg-chip">${kind}</span>${order.expires && !first && !workshop ? `<span>${icon(h, 'clock')}${esc(minutesUntil(order.expires, h))}</span>` : ''}</div><h3>${esc(name)} <small>×${h.fmt(qty)}</small></h3><div class="mg-order-spec">${h.t('Качество', 'Quality')} ≥ ${h.fmt(order.minQuality || 0)}%${order.color != null ? ` <span class="mg-color" style="--swatch:${countColor(order.color)}" role="img" aria-label="${h.t('Цвет заказа', 'Order color')}"></span>` : ''}</div><div class="mg-numerator"><span>${h.t('Готово к отправке', 'Ready to ship')}</span><strong>${h.fmt(available)} / ${h.fmt(qty)}</strong></div>${meter(available, qty, h.t('Готовность поставки', 'Fulfillment progress'))}</div><div class="mg-order-actions"><strong>${h.money(order.pay)}</strong>${progressAction}</div></article>`;
+    let action;
+    let status = '';
+    let quote = '';
+    if (completed) {
+        action = simButton('shipOrder', `${icon(h, 'truck')}${h.t('Отправить', 'Ship order')}`, { id: order.id }, { primary: true });
+    } else if (workshop) {
+        action = manageButton('go', h.t('К линии', 'Go to production'), { page: 'factory' });
+    } else if (first) {
+        action = manageButton('printOrder', `${icon(h, 'printer')}${h.t('Выбрать модель', 'Select model')}`, { id: order.id }, { disabled: Boolean(s.job || s.completed) });
+    } else {
+        const [button, detail] = orderPlanAction(plan, order, h);
+        action = button;
+        quote = orderPlanEstimate(plan, h);
+        const pending = plan.pending > 0 ? h.t(`В печати или очереди ${h.fmt(plan.pending)} шт.`, `${h.fmt(plan.pending)} in print or queue.`) : '';
+        const remaining = Math.max(0, plan.missing - plan.pending);
+        const needed = remaining > plan.qty
+            ? h.t(`Нужно напечатать ещё ${h.fmt(remaining)} шт.`, `${h.fmt(remaining)} more to print.`)
+            : '';
+        status = [pending, needed, detail].filter(Boolean).join(' ');
+    }
+    return `<article class="mg-order" data-order-id="${esc(order.id)}">
+        <div class="mg-order-visual">${h.thumbnail(order.model, name, order.color)}</div>
+        <div class="mg-order-body"><div class="mg-meta"><span class="mg-chip">${kind}</span>${order.expires && !first && !workshop ? `<span>${icon(h, 'clock')}${esc(minutesUntil(order.expires, h))}</span>` : ''}</div>
+            <h3>${esc(name)} <small>×${h.fmt(qty)}</small></h3>
+            <div class="mg-order-spec">${h.t('Качество', 'Quality')} ≥ ${h.fmt(order.minQuality || 0)}%${order.color != null ? ` <span class="mg-color" style="--swatch:${countColor(order.color)}" role="img" aria-label="${h.t('Цвет заказа', 'Order color')}"></span>` : ''}</div>
+            <div class="mg-numerator"><span>${h.t('Готово к отправке', 'Ready to ship')}</span><strong>${h.fmt(available)} / ${h.fmt(qty)}</strong></div>
+            ${meter(available, qty, h.t('Готовность поставки', 'Fulfillment progress'))}
+            ${status ? `<p data-order-status>${esc(status)}</p>` : ''}${quote}
+        </div>
+        <div class="mg-order-actions"><strong aria-label="${esc(h.t('Оплата заказа', 'Order payout'))} ${h.money(order.pay)}">${h.money(order.pay)}</strong>${action}</div>
+    </article>`;
 }
 
 function warehouseView(s, h) {
@@ -494,6 +585,7 @@ export function handleManagementClick(event, run, s, redraw) {
     if (button.disabled || button.getAttribute?.('aria-disabled') === 'true') return true;
     switch (manage) {
         case 'go':
+            if (page === 'factory' && tab === 'lines') state.factoryTab = tab;
             callbacks.navigate?.(page);
             return true;
         case 'inspect': {

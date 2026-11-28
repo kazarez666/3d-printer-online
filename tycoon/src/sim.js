@@ -1,5 +1,5 @@
 import { PRODUCTS } from './products.js';
-import { ACHIEVEMENTS, ECONOMY, EQUIPMENT, FINISHES, MATERIALS, PRINTERS, PRINT_MODES, RESEARCH, STAFF, STAGES, finishFor, rollFinish, salePrice } from './economy.js';
+import { ACHIEVEMENTS, ECONOMY, EQUIPMENT, FINISHES, MATERIALS, PRINTERS, PRINT_MODES, RESEARCH, STAFF, STAGES, filamentCost, finishFor, rollFinish, salePrice } from './economy.js';
 
 export { ACHIEVEMENTS, ECONOMY, EQUIPMENT, MATERIALS, PRINTERS, PRINT_MODES, RESEARCH, STAFF, STAGES };
 
@@ -93,6 +93,7 @@ function itemFrom(raw) {
     rarity: product.rarity,
     finish: finish.id,
     price: salePrice(product, material, quality, finish.id),
+    ...(typeof raw.orderId === 'string' ? { orderId: raw.orderId } : {}),
     ...(Number.isInteger(raw.slot) && raw.slot >= -1 ? { slot: Math.min(raw.slot, 71) } : {}),
   };
 }
@@ -100,14 +101,16 @@ function itemFrom(raw) {
 function jobFrom(raw, now) {
   if (!raw || !products.has(raw.model) || !materials.has(raw.material)) return null;
   const started = bounded(raw.started, 0, now, now);
+  const { orderId, ...fields } = raw;
   return {
-    ...raw,
+    ...fields,
     started,
     ends: bounded(raw.ends, started, Math.max(now, started) + 3600000, now),
     color: integer(raw.color, 0, 0xffffff, defaultColor),
     tier: integer(raw.tier, 1, 5),
     mode: Object.hasOwn(PRINT_MODES, raw.mode) ? raw.mode : 'standard',
     finish: finishFor(raw.finish).id,
+    ...(typeof orderId === 'string' ? { orderId } : {}),
   };
 }
 
@@ -134,6 +137,7 @@ function lineFrom(raw, s, now) {
         material: entry.material,
         color: integer(entry.color, 0, 0xffffff, defaultColor),
         qty: integer(entry.qty, 1, ECONOMY.lineQueueLimit),
+        ...(Object.hasOwn(PRINT_MODES, entry.mode) ? { mode: entry.mode } : {}),
       })),
     repeat: raw.repeat !== false,
     autoBuy: raw.autoBuy !== false,
@@ -144,6 +148,7 @@ function lineFrom(raw, s, now) {
     ends: bounded(raw.ends, 0, now + 3600000, now),
     pausedAt: bounded(raw.pausedAt, 0, now, 0),
     orderId: typeof raw.orderId === 'string' ? raw.orderId : null,
+    manualShip: raw.manualShip === true,
     counted: Boolean(raw.counted),
   };
 }
@@ -269,7 +274,7 @@ function printGrams(s, product, mode) {
   return Math.max(1, Math.ceil(product.grams * efficiency * density));
 }
 
-export function estimatePrint(s, id = s.model, mat = s.material, tier = s.activeTier, mode = s.qualityMode, now = Date.now()) {
+export function estimatePrint(s, id = s.model, mat = s.material, tier = s.activeTier, mode = s.qualityMode, now = Date.now(), automated = false) {
   const product = products.get(id);
   const material = materials.get(mat);
   if (!product || !availableMaterial(product, material, tier)) return null;
@@ -279,7 +284,7 @@ export function estimatePrint(s, id = s.model, mat = s.material, tier = s.active
   return {
     grams: printGrams(s, product, mode),
     seconds: Math.max(3.8, product.seconds * setting.time / speed),
-    quality: getQuality(s, product, material, tier, setting, false),
+    quality: getQuality(s, product, material, tier, setting, automated),
   };
 }
 
@@ -316,7 +321,111 @@ export function getResearchCost(s, id) {
 export function orderEligible(s, order, includeBench = true) {
   if (!order) return [];
   const items = includeBench && s.completed ? [...s.inventory, s.completed] : s.inventory;
-  return items.filter((item) => item.model === order.model && item.quality >= order.minQuality && (order.color == null || item.color === order.color));
+  return items.filter((item) => matchesOrder(item, order));
+}
+
+function matchesOrder(item, order) {
+  return item?.model === order.model && item.quality >= order.minQuality
+    && (order.color == null || item.color === order.color);
+}
+
+function queuedOrderQuantity(s, line, order, now) {
+  const tier = named(s.equipment, line.printer)?.tier;
+  const qualifies = (entry) => entry.model === order.model
+    && (order.color == null || entry.color === order.color)
+    && estimatePrint(s, entry.model, entry.material, tier, entry.mode || 'standard', now, true)?.quality >= order.minQuality;
+  if (line.running && line.repeat && qualifies(line)) return order.qty;
+  return line.queue.reduce((qty, entry) => qty + (qualifies(entry) ? entry.qty : 0), Number(matchesOrder(line.product, order)));
+}
+
+function batchPrinters(s, order, now) {
+  if (s.stage < 1 || !phaseCapacity(s, 'processing') || !phaseCapacity(s, 'packaging')) return [];
+  const capacity = operatorCapacity(s);
+  const running = s.lines.filter((line) => line.running).length;
+  return s.equipment.filter((printer) => printer.type === 'printer').flatMap((printer) => {
+    const line = s.lines.find((entry) => entry.printer === printer.id);
+    const existingOrder = named(s.orders, line?.orderId);
+    if (line?.product || line?.queue.length || line?.repeat || line?.autoBuy || line?.autoSell) return [];
+    if (existingOrder?.expires > now && !sameId(existingOrder.id, order.id)) return [];
+    if (running + Number(!line?.running) > capacity) return [];
+    return [{ tier: printer.tier, printer: printer.id, line }];
+  });
+}
+
+function quoteOrderPrint(s, order, missing, devices, kind, now) {
+  const product = products.get(order.model);
+  const automatic = kind === 'batch';
+  const qty = automatic ? missing : 1;
+  const stages = automatic ? phaseOrder.slice(1).reduce((ms, phase) => ms + phaseDuration(s, phase), 0) / 1000 : 0;
+  let best;
+  for (const device of devices) {
+    const { tier, printer, line } = device;
+    if (tier < product.tier) continue;
+    const payroll = automatic ? lineCosts(s, Number(!line?.running)) : 0;
+    const speed = printer && s.assignments[printer] === 'operator' ? 0.9 : 1;
+    for (const material of MATERIALS) {
+      if (order.color != null && !material.colors.includes(order.color)) continue;
+      for (const mode of Object.keys(PRINT_MODES)) {
+        const estimate = estimatePrint(s, order.model, material.id, tier, mode, now, automatic);
+        if (!estimate || estimate.quality < order.minQuality) continue;
+        const grams = estimate.grams * qty;
+        const shortage = Math.max(0, grams - (s.stock[material.id] || 0));
+        const seconds = (estimate.seconds * speed + stages) * qty;
+        const materialCost = filamentCost(material, grams);
+        const payrollCost = payroll * qty;
+        const profit = order.pay - filamentCost(material, estimate.grams * missing) - payroll * missing;
+        const cost = materialCost + payrollCost;
+        if (best) {
+          const bestCost = best.materialCost + best.payrollCost;
+          const sameAvailability = Boolean(shortage) === Boolean(best.shortage);
+          if ((shortage && !best.shortage) || (sameAvailability && (cost > bestCost || (cost === bestCost && seconds >= best.seconds)))) continue;
+        }
+        best = {
+          kind, qty, tier, printer: printer ?? null, line: line ?? null, mode,
+          material: material.id, color: order.color ?? material.colors[0], quality: estimate.quality,
+          grams, shortage, seconds, materialCost, payrollCost, profit,
+        };
+      }
+    }
+  }
+  return best;
+}
+
+export function getOrderPrintPlan(s, orderOrId, now = Date.now()) {
+  const order = named(s.orders, typeof orderOrId === 'object' ? orderOrId?.id : orderOrId);
+  const available = order ? Math.min(order.qty, orderEligible(s, order).length) : 0;
+  const missing = order ? order.qty - available : 0;
+  const summary = { order, available, missing, pending: 0, kind: null, qty: 0, profit: null };
+  if (!order || order.expires <= now) return { ...summary, code: 'expired' };
+  if (!missing) return { ...summary, code: 'ready' };
+  if (!isUnlocked(s, products.get(order.model))) return { ...summary, code: 'locked' };
+  let pendingLine = null;
+  for (const line of s.lines) {
+    if (!sameId(line.orderId, order.id)) continue;
+    const qty = queuedOrderQuantity(s, line, order, now);
+    if (qty) {
+      pendingLine ||= line;
+      summary.pending += qty;
+    }
+  }
+  const job = s.job;
+  if (job?.model === order.model && (!job.orderId || sameId(job.orderId, order.id))) {
+    const quality = estimatePrint(s, job.model, job.material, job.tier, job.mode, now)?.quality;
+    if (matchesOrder({ ...job, quality }, order)) summary.pending++;
+  }
+  if (summary.pending) return { ...summary, pending: Math.min(summary.pending, missing), code: 'queued', line: pendingLine };
+
+  const free = warehouseCapacity(s) - s.inventory.length;
+  const batch = quoteOrderPrint(s, order, missing, batchPrinters(s, order, now), 'batch', now);
+  if (batch && free >= missing) return { ...summary, ...batch, code: batch.shortage ? 'materials' : '' };
+  const manual = quoteOrderPrint(s, order, missing, s.ownedPrinters.map((tier) => ({ tier })), 'manual', now);
+  if (manual && free >= missing - 1) {
+    const code = s.job || s.completed ? 'busy' : manual.shortage ? 'materials' : '';
+    return { ...summary, ...manual, code };
+  }
+  const quote = batch ?? manual;
+  if (quote) return { ...summary, ...quote, code: 'full' };
+  return { ...summary, code: 'quality' };
 }
 
 export function getWorkshopIntro(s) {
@@ -424,7 +533,7 @@ function buyMaterial(s, id, askedGrams, emergency = true) {
   if (!material) return fail('invalid');
   if (material.minTier > s.tier) return fail('locked');
   const grams = askedGrams == null ? material.grams : integer(askedGrams, 1, material.grams * 4, material.grams);
-  const cost = Math.max(1, Math.ceil(material.cost / material.grams * grams));
+  const cost = filamentCost(material, grams);
   const available = s.stock[id] || 0;
   if (available + grams > stockLimit) return fail('full');
   if (s.money < cost) {
@@ -613,6 +722,19 @@ function startLine(line, now) {
   if (line.blocked || line.phase === 'idle') line.ends = now;
 }
 
+function startManualPrint(s, { model, material, color, tier, mode }, estimate, now, orderId) {
+  s.stock[material] -= estimate.grams;
+  s.stats.materialUsed += estimate.grams;
+  s.job = {
+    model, material, color, tier, mode,
+    finish: s.stats.printed > 0 ? rollFinish(mode, Math.random()) : 'standard',
+    started: now, ends: now + Math.round(estimate.seconds * 1000),
+    ...(orderId ? { orderId } : {}),
+  };
+  s.tutorial = Math.max(2, s.tutorial);
+  return pass({ job: s.job });
+}
+
 export function act(s, type, payload = {}, now = Date.now()) {
   tick(s, now);
   const result = applyAction(s, type, payload, now);
@@ -701,15 +823,9 @@ function applyAction(s, type, payload, now) {
       const estimate = estimatePrint(s, s.model, s.material, s.activeTier, s.qualityMode, now);
       if (!estimate) return fail('material');
       if ((s.stock[s.material] || 0) < estimate.grams) return fail('materials', { grams: estimate.grams });
-      s.stock[s.material] -= estimate.grams;
-      s.stats.materialUsed += estimate.grams;
-      s.job = {
+      return startManualPrint(s, {
         model: s.model, material: s.material, color: s.color, tier: s.activeTier, mode: s.qualityMode,
-        finish: s.stats.printed > 0 ? rollFinish(s.qualityMode, Math.random()) : 'standard',
-        started: now, ends: now + Math.round(estimate.seconds * 1000),
-      };
-      s.tutorial = Math.max(2, s.tutorial);
-      return pass({ job: s.job });
+      }, estimate, now);
     }
     case 'take':
     case 'sell':
@@ -805,10 +921,34 @@ function applyAction(s, type, payload, now) {
         id: nextId(s, 'line'), printer: printer.id, ...selection,
         running: false, phase: 'idle', progress: 0, produced: 0, queue: [],
         repeat: true, autoBuy: false, autoSell: false, blocked: '', product: null,
-        started: now, ends: now, pausedAt: 0, orderId: null, counted: false,
+        started: now, ends: now, pausedAt: 0, orderId: null, manualShip: false, counted: false,
       };
       s.lines.push(line);
       return pass({ line });
+    }
+    case 'launchOrderBatch':
+    case 'launchOrderPrint': {
+      if (id === INTRO_ORDERS.workshop.id) return fail('locked');
+      const plan = getOrderPrintPlan(s, id, now);
+      const batch = type === 'launchOrderBatch';
+      if (plan.code) return fail(plan.code);
+      if (plan.kind !== (batch ? 'batch' : 'manual')) return fail('stale');
+      const expected = ['qty', 'tier', 'printer', 'material', 'mode', 'color', 'grams', 'materialCost', 'payrollCost'];
+      if (expected.some((key) => payload[key] != null && String(payload[key]) !== String(plan[key]))) return fail('stale');
+      const { order, qty, tier, printer, material, color, mode } = plan;
+      const model = order.model;
+      if (!batch) {
+        Object.assign(s, { model, material, color, activeTier: tier, qualityMode: mode });
+        const result = startManualPrint(s, { model, material, color, tier, mode }, plan, now, order.id);
+        return { ...result, order };
+      }
+      const result = plan.line ? pass({ line: plan.line }) : applyAction(s, 'createLine', { printer, model, material, color }, now);
+      if (!result.ok) return result;
+      const { line } = result;
+      Object.assign(line, { model, material, color, orderId: order.id, repeat: false, autoBuy: false, autoSell: false, manualShip: true });
+      line.queue.push({ model, material, color, mode, qty });
+      startLine(line, now);
+      return pass({ line, order, qty });
     }
     case 'launchWorkshopBatch':
     case 'prepareWorkshopLine': {
@@ -863,7 +1003,10 @@ function applyAction(s, type, payload, now) {
       for (const key of ['repeat', 'autoBuy', 'autoSell']) {
         if (typeof payload[key] === 'boolean') line[key] = payload[key];
       }
-      if (payload.orderId === null || named(s.orders, payload.orderId)) line.orderId = payload.orderId;
+      if (payload.orderId === null || named(s.orders, payload.orderId)) {
+        line.orderId = payload.orderId;
+        line.manualShip = false;
+      }
       if (line.blocked) line.ends = now;
       return pass({ line });
     }
@@ -901,12 +1044,15 @@ function applyAction(s, type, payload, now) {
   }
 }
 
+function operatorCapacity(s) {
+  return workerCount(s, 'operator') * 2 + (has(s, 'robotics') ? 2 : 0);
+}
+
 function laneSupport(s, line) {
-  const operatorCapacity = workerCount(s, 'operator') * 2 + (has(s, 'robotics') ? 2 : 0);
   if (s.assignments[line.printer] === 'operator') return true;
   const reserved = s.lines.filter((entry) => entry.running && s.assignments[entry.printer] === 'operator').length;
   const shared = s.lines.filter((entry) => entry.running && s.assignments[entry.printer] !== 'operator');
-  return shared.indexOf(line) < operatorCapacity - reserved;
+  return shared.indexOf(line) < operatorCapacity(s) - reserved;
 }
 
 function phaseCapacity(s, phase) {
@@ -964,7 +1110,8 @@ function beginAutomatic(s, line, now) {
   const selection = line.queue[0] || line;
   if (!line.repeat && !line.queue.length) return block(line, 'queue', Infinity);
   const printer = named(s.equipment, line.printer);
-  const estimate = estimatePrint(s, selection.model, selection.material, printer?.tier, 'standard', now);
+  const mode = selection.mode || 'standard';
+  const estimate = estimatePrint(s, selection.model, selection.material, printer?.tier, mode, now, true);
   if (!estimate) return block(line, 'materials', Infinity);
   if ((s.stock[selection.material] || 0) < estimate.grams && line.autoBuy && (workerCount(s, 'manager') || has(s, 'logistics'))) {
     const purchase = buyMaterial(s, selection.material, undefined, false);
@@ -977,15 +1124,15 @@ function beginAutomatic(s, line, now) {
   }
   s.stock[selection.material] -= estimate.grams;
   s.stats.materialUsed += estimate.grams;
-  line.product = makeItem(s, selection.model, selection.material, selection.color, printer.tier, 'standard', true);
+  line.product = makeItem(s, selection.model, selection.material, selection.color, printer.tier, mode, true);
   line.counted = false;
   const assignedOperator = s.assignments[line.printer] === 'operator' ? 0.9 : 1;
   return setPhase(line, 'printing', now, Math.round(estimate.seconds * 1000 * assignedOperator));
 }
 
-function lineCosts(s) {
+function lineCosts(s, additionalLines = 0) {
   let payroll = STAFF.reduce((total, worker) => total + workerCount(s, worker.id) * worker.wage, 0);
-  payroll /= Math.max(1, s.lines.filter((line) => line.running).length);
+  payroll /= Math.max(1, s.lines.filter((line) => line.running).length + additionalLines);
   return Math.ceil(payroll * (workerCount(s, 'technician') ? 0.93 : 1));
 }
 
@@ -1001,7 +1148,7 @@ function shipAutomatic(s, line, now) {
     const paid = Math.min(s.money, payroll);
     s.money -= paid;
     s.stats.autoCosts += paid;
-    if (target && (workerCount(s, 'manager') || has(s, 'logistics'))) {
+    if (target && !line.manualShip && (workerCount(s, 'manager') || has(s, 'logistics'))) {
       const result = finishOrder(s, target.id, now, false);
       if (result.ok) s.stats.autoRevenue += result.earned;
     }
@@ -1018,6 +1165,7 @@ function shipAutomatic(s, line, now) {
   }
   line.product = null;
   line.produced++;
+  if (line.manualShip && !line.repeat && !line.queue.length) stopLine(line, now);
   return setPhase(line, 'idle', now, 0);
 }
 
@@ -1045,7 +1193,7 @@ export function getProduction(s) {
   const cycleRate = usable.reduce((total, line) => {
     const printer = named(s.equipment, line.printer);
     const selection = line.queue[0] || line;
-    const estimate = estimatePrint(s, selection.model, selection.material, printer?.tier, 'standard', s.lastSeen);
+    const estimate = estimatePrint(s, selection.model, selection.material, printer?.tier, selection.mode || 'standard', s.lastSeen, true);
     if (!estimate) return total;
     const movement = phaseOrder.slice(1).reduce((ms, name) => ms + phaseDuration(s, name), 0) / 1000;
     return total + 60 / (estimate.seconds + movement);
@@ -1075,8 +1223,9 @@ export function tick(s, now = Date.now()) {
   const from = s.lastSeen;
   const fromNet = s.stats.autoRevenue - s.stats.autoCosts;
   if (s.job && s.job.ends <= now) {
-    const { model, material, color, tier, mode, finish } = s.job;
+    const { model, material, color, tier, mode, finish, orderId } = s.job;
     s.completed = makeItem(s, model, material, color, tier, mode, false, finish);
+    if (orderId) s.completed.orderId = orderId;
     s.job = null;
     s.stats.printed++;
     s.tutorial = Math.max(s.tutorial, 3);
@@ -1088,7 +1237,7 @@ export function tick(s, now = Date.now()) {
   for (let steps = 0; steps < 1250000; steps++) {
     let next = null;
     for (const line of active) {
-      if (line.ends <= now && (!next || line.ends < next.ends)) next = line;
+      if (line.running && line.ends <= now && (!next || line.ends < next.ends)) next = line;
     }
     if (!next) break;
     const at = Math.max(from, next.ends);

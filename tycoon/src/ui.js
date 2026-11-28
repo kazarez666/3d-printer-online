@@ -100,6 +100,9 @@ const errors = {
   staff: ['Нужен сотрудник', 'A staff member is required'],
   occupied: ['Эта клетка уже занята', 'This tile is occupied'],
   quality: ['Недостаточное качество изделий', 'Print quality is too low'],
+  stale: ['Расчёт изменился. Проверьте заказ и запустите печать ещё раз.', 'The estimate changed. Review the order and start printing again.'],
+  queued: ['Изделия уже печатаются или стоят в очереди', 'The items are already printing or queued'],
+  ready: ['Все изделия для этого заказа уже готовы', 'All items for this order are ready'],
   soldOut: ['Покупка уже выполнена', 'Already purchased'],
   expired: ['Срок заказа истёк', 'This order expired']
 }

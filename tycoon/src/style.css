@@ -475,6 +475,15 @@ canvas:focus-visible { outline: 2px solid #96f5df; outline-offset: -3px; }
 .first-order-link small { font-size: 10px; color: #b9cdd3; }
 .order-sell { width: 100%; justify-content: space-between; margin-top: 8px; }
 .order-sell span { margin-right: auto; }
+.sale-estimate {
+  display: grid; grid-column: 1 / -1; gap: 4px; border-radius: 7px;
+  background: #152330; margin: 9px 0 0; padding: 8px 9px; font-size: 11px;
+}
+.sale-estimate > div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.sale-estimate dt { color: var(--muted); }
+.sale-estimate dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
+.sale-estimate .sale-profit { border-top: 1px solid var(--line); padding-top: 4px; }
+.sale-estimate .sale-profit dd { color: var(--accent); font-weight: 700; }
 .offline-blocks { width: 100%; padding: 9px; text-align: left; background: #192a37; border-radius: 7px; font-size: 12px; }
 .offline-blocks strong { color: var(--gold); }
 .offline-blocks ul { margin: 5px 0 0; padding-left: 18px; color: var(--muted); }

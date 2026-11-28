@@ -1,9 +1,9 @@
 import { deepEqual, equal, ok } from 'node:assert/strict';
 import { test } from 'node:test';
 import { PRODUCTS } from '../src/products.js';
-import { FINISHES, finishOdds, rollFinish } from '../src/economy.js';
+import { FINISHES, filamentCost, finishOdds, rollFinish } from '../src/economy.js';
 import {
-  act, ECONOMY, getCollectionSets, getRoomOffer, getWorkshopIntro, initialState, INTRO_ORDERS, isUnlocked, MATERIALS, migrate, offline,
+  act, ECONOMY, getCollectionSets, getOrderPrintPlan, getRoomOffer, getWorkshopIntro, initialState, INTRO_ORDERS, isUnlocked, MATERIALS, migrate, offline,
   orderEligible, PRINTERS, printProgress, resumeAfterPause, STAFF, tick, warehouseCapacity,
 } from '../src/sim.js';
 
@@ -394,6 +394,95 @@ test('launching the first batch hires once, reuses an available operator, and le
   equal(staffed.run('launchWorkshopBatch').line.printer, printer.id);
   equal(staffed.s.staff.operator, 1);
   equal(staffed.s.money, 0);
+});
+
+test('an order batch quotes and prints only the missing items, persists its mode, and waits for manual shipping', () => {
+  const p = player();
+  enterWorkshop(p);
+  p.run('upgradeRoom');
+  p.run('hire', { id: 'operator' });
+  p.run('hire', { id: 'manager' });
+  p.s.stock.pla = 1000;
+  const color = MATERIALS[0].colors[1];
+  const order = {
+    id: 'missing-batch', model: 'cat', color, kind: 'wholesale', minQuality: 100, qty: 10, pay: 1600,
+    expires: p.time() + 600_000,
+  };
+  p.s.orders.unshift(order);
+  for (let count = 0; count < 4; count++) {
+    p.print('cat', 'fine', color);
+    if (count < 3) p.run('take');
+  }
+  const plan = getOrderPrintPlan(p.s, order, p.time());
+  equal(plan.kind, 'batch');
+  equal(plan.code, '');
+  equal(plan.available, 4);
+  equal(plan.qty, 6);
+  equal(plan.mode, 'fine');
+  equal(plan.quality, 100);
+  equal(plan.color, color);
+  equal(plan.materialCost, filamentCost(MATERIALS[0], plan.grams));
+  equal(plan.profit, order.pay - plan.materialCost - plan.payrollCost);
+  equal(act(p.s, 'launchOrderBatch', { id: order.id, qty: 5 }, p.time()).code, 'stale');
+  equal(p.s.lines.length, 0);
+
+  const before = p.s.money;
+  const { line } = p.run('launchOrderBatch', { id: order.id, qty: 6 });
+  equal(p.s.money, before);
+  equal(line.orderId, order.id);
+  const restored = migrate(JSON.stringify(p.s), p.time());
+  const queued = getOrderPrintPlan(restored, order, p.time());
+  equal(queued.code, 'queued');
+  equal(queued.pending, 6);
+  equal(queued.line.queue[0].mode, 'fine');
+  equal(act(restored, 'launchOrderBatch', { id: order.id }, p.time()).code, 'queued');
+  tick(restored, p.time() + 180_000);
+  equal(restored.stats.auto, 6);
+  equal(restored.lines.length, 1);
+  equal(restored.lines[0].running, false);
+  equal(restored.orders.some((entry) => entry.id === order.id), true);
+  equal(getOrderPrintPlan(restored, order, p.time() + 180_000).code, 'ready');
+  ok(act(restored, 'shipOrder', { id: order.id }, p.time() + 180_000).ok);
+  equal(restored.stats.shipped, 10);
+});
+
+test('an order can launch a compatible manual print and preserves the order on the bench across reload', () => {
+  const p = player();
+  p.s.money = 10_000;
+  p.run('buyPrinter', { tier: 1 });
+  p.run('buyPrinter', { tier: 2 });
+  p.run('usePrinter', { tier: 1 });
+  const petg = MATERIALS.find((entry) => entry.id === 'petg');
+  const order = {
+    id: 'manual-quality', model: 'cat', color: petg.colors[0], kind: 'personal', minQuality: 93, qty: 2, pay: 500,
+    expires: p.time() + 60_000,
+  };
+  p.s.orders.unshift(order);
+  const plan = getOrderPrintPlan(p.s, order, p.time());
+  equal(plan.kind, 'manual');
+  equal(plan.qty, 1);
+  equal(plan.tier, 2);
+  equal(plan.mode, 'fine');
+  equal(plan.material, petg.id);
+  equal(plan.profit, order.pay - filamentCost(petg, plan.grams * 2));
+  const filament = p.s.stock[petg.id];
+  const { job } = p.run('launchOrderPrint', { id: order.id });
+  equal(p.s.stock[petg.id], filament - plan.grams);
+  equal(job.orderId, order.id);
+  equal(getOrderPrintPlan(p.s, order, p.time()).code, 'queued');
+  let restored = migrate(JSON.stringify(p.s), p.time());
+  tick(restored, job.ends);
+  restored = migrate(JSON.stringify(restored), job.ends);
+  equal(restored.completed.orderId, order.id);
+  equal(restored.completed.color, order.color);
+  equal(getOrderPrintPlan(restored, order, job.ends).code, 'busy');
+  ok(act(restored, 'take', {}, job.ends).ok);
+  restored.stock[petg.id] = 0;
+  const shortage = getOrderPrintPlan(restored, order, job.ends);
+  equal(shortage.code, 'materials');
+  equal(shortage.shortage, shortage.grams);
+  equal(act(restored, 'launchOrderPrint', { id: order.id }, job.ends).code, 'materials');
+  equal(restored.job, null);
 });
 
 test('automatic dispatch uses warehoused items and leaves the finished manual print on the bench', () => {
