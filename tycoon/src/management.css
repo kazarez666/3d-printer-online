@@ -284,6 +284,10 @@
 .management .mg-room-reqs .is-met { color: #78e6c5; }
 .management .mg-room-action .mg-button { flex-wrap: wrap; min-width: 100px; }
 .management .mg-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.management.production-header { gap: 10px; padding-bottom: 0; }
+.management .production-card { grid-template-columns: minmax(0, 1fr) auto; }
+.management .production-card h3 { font-size: 1.2rem; }
+.management .production-card .mg-room-reqs b { color: var(--mg-accent); }
 .management .mg-subheading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .management .mg-subheading > div:first-child { min-width: 0; }
 .management .mg-subheading p { margin-top: 3px; }
@@ -389,6 +393,9 @@
     .management .mg-room-offer { grid-template-columns: 47px minmax(0, 1fr); gap: 9px; padding: 10px; }
     .management .mg-room-symbol { width: 47px; height: 47px; }
     .management .mg-room-action { grid-column: 2; }
+    .management .production-card { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+    .management .production-card .mg-room-action { grid-column: 1; }
+    .management .production-card .mg-room-action .mg-button { width: 100%; min-height: 44px; }
     .management .mg-line-fields { grid-template-columns: 1fr 1fr; }
     .management .mg-palette { grid-column: 1 / -1; }
     .management .mg-pipeline span:not(.mg-icon) { font-size: .61rem; }

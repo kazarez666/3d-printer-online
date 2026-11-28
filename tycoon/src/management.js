@@ -5,7 +5,7 @@ import './management.css';
 
 const productsById = new Map(PRODUCTS.map(product => [product.id, product]));
 const state = {
-    factoryTab: 'floor', build: '', move: '', collectionSort: 'shelf', collectionFilter: '', inspect: '',
+    factoryTab: 'overview', build: '', move: '', collectionSort: 'shelf', collectionFilter: '', inspect: '',
     lines: {}, orderFilter: '', warehouseFilter: '',
 };
 
@@ -217,34 +217,70 @@ function roomOffer(s, h) {
 }
 
 function factoryView(s, h) {
-    const stage = simulation.STAGES[s.stage];
-    const upgrades = roomOffer(s, h);
-    if (s.stage === 0) return `${upgrades}${blank(h, 'building', h.t('Сначала откройте мастерскую', 'Open a workshop first'), h.t('В мастерской появятся рабочие места, штат и автоматические очереди печати.', 'A workshop unlocks workstations, a team, and automatic print queues.'))}`;
+    const details = state.factoryTab === 'lines' ? linesView(s, h)
+        : state.factoryTab === 'floor' ? floorView(s, simulation.STAGES[s.stage], h) : '';
+    return details + roomOffer(s, h);
+}
+
+export function showProductionScene() {
+    return state.factoryTab !== 'lines';
+}
+
+export function renderProductionTop(s, h) {
+    const tabs = [
+        ['overview', h.t('Обзор', 'Overview')],
+        ['floor', h.t('План цеха', 'Floor plan')],
+        ['lines', h.t('Линии', 'Lines')],
+    ];
+    const tabButtons = tabs.map(([tab, name]) =>
+        manageButton('factoryTab', name, { tab }, { active: state.factoryTab === tab })
+    ).join('');
+    const overview = state.factoryTab === 'overview' ? workshopIntro(s, h) || productionOverview(s, h) : '';
+    return `<div class="management production-header"><nav class="mg-tabs" aria-label="${h.t('Разделы производства', 'Production sections')}">${tabButtons}</nav>${overview}</div>`;
+}
+
+function productionOverview(s, h) {
+    const inventory = manageButton('go', h.t('На склад', 'Go to warehouse'), { page: 'warehouse' });
+    const orders = manageButton('go', h.t('К заказам', 'Browse orders'), { page: 'orders' });
+    const lines = manageButton('factoryTab', h.t('Настроить линии', 'Manage lines'), { tab: 'lines' }, { primary: true });
+    if (!s.lines.length) {
+        const detail = s.staff.operator
+            ? h.t('Во вкладке «Линии» выберите модель для принтера и добавьте партию в очередь.', 'On the Lines tab, choose a model for a printer and add a batch to its queue.')
+            : h.t('Наймите оператора, затем выберите модель и размер партии во вкладке «Линии».', 'Hire an operator, then choose a model and batch size on the Lines tab.');
+        const action = s.staff.operator ? lines : manageButton('go', h.t('К найму оператора', 'Go to hiring'), { page: 'staff' }, { primary: true });
+        return `<article class="mg-room-offer production-card"><div class="mg-room-copy"><h3>${h.t('Запустите линию печати', 'Start a production line')}</h3><p>${detail}</p></div><div class="mg-room-action">${action}</div></article>`;
+    }
     const activity = simulation.getProduction(s);
-    return `${workshopIntro(s, h)}<div class="mg-stat-row">${stat(h, 'printer', `${activity.running || 0} / ${s.lines.length}`, h.t('Работает линий', 'Lines active'))}${stat(h, 'bolt', `${h.fmt(Math.round((activity.rate || 0) * 10) / 10)} ${h.t('шт/мин', 'pcs/min')}`, h.t('Производительность', 'Throughput'))}${stat(h, 'package', h.fmt(activity.waiting || 0), h.t('В обработке', 'Work in process'))}${stat(h, 'coin', h.money(activity.profit || 0), h.t('Прибыль за минуту', 'Profit per minute'))}</div>
-        <div class="mg-tabs" aria-label="${h.t('Управление производством', 'Production management')}">${manageButton('factoryTab', `${icon(h, 'grid')}${h.t('План цеха', 'Floor plan')}`, { tab: 'floor' }, { active: state.factoryTab === 'floor' })}${manageButton('factoryTab', `${icon(h, 'layers')}${h.t('Серийные линии', 'Production lines')}`, { tab: 'lines' }, { active: state.factoryTab === 'lines' })}</div>
-        ${state.factoryTab === 'lines' ? linesView(s, h) : floorView(s, stage, h)}${upgrades}`;
+    return `<div class="mg-stat-row">${stat(h, 'printer', `${activity.running} / ${activity.lanes}`, h.t('Запущено линий', 'Lines running'))}${stat(h, 'bolt', `${h.fmt(activity.rate)} ${h.t('шт/мин', 'pcs/min')}`, h.t('Производительность', 'Throughput'))}${stat(h, 'package', h.fmt(activity.waiting), h.t('Линий в ожидании', 'Lines waiting'))}${stat(h, 'coin', h.money(activity.profit), h.t('Прибыль за минуту', 'Profit per minute'))}</div><div class="mg-tabs">${lines}${inventory}${orders}</div>`;
 }
 
 function workshopIntro(s, h) {
     const intro = simulation.getWorkshopIntro(s);
     if (!intro) return '';
-    const { order, line, printer, available } = intro;
-    const operator = simulation.STAFF.find(worker => worker.id === 'operator');
+    const { order, line, launchPrinter, hireCost, available } = intro;
     let tip;
     let button = '';
     if (available >= order.qty) {
         tip = h.t('Партия готова. Подтвердите отправку покупателю.', 'The batch is ready. Confirm shipping to the customer.');
         button = simButton('shipOrder', h.t('Отправить партию', 'Ship batch'), { id: order.id }, { primary: true });
-    } else if (!line && printer) {
-        tip = h.t('Назначьте оператора на свободный принтер и поставьте утят в очередь.', 'Assign the operator to a free printer and queue the ducklings.');
-        button = simButton('prepareWorkshopLine', h.t('Подготовить партию', 'Prepare batch'), {}, { primary: true });
-    } else if (!s.staff.operator || line?.blocked === 'staff') {
-        tip = h.t('Для работы линии нужен оператор.', 'An operator is needed to run the line.');
-        button = simButton('hire', `${h.t('Нанять оператора', 'Hire operator')} · ${h.money(operator.cost)}`, { id: operator.id }, { primary: true });
+    } else if (!line && launchPrinter && s.money >= hireCost) {
+        tip = hireCost
+            ? h.t('Оператор начнёт печать на свободном принтере. Готовые утята попадут на склад.', 'An operator will start printing on a free printer. Finished ducklings will go to storage.')
+            : h.t('Оператор уже есть. Запустите печать и дождитесь, пока утята попадут на склад.', 'Your operator is ready. Start printing and wait for the ducklings to reach storage.');
+        const start = hireCost
+            ? h.t(`Нанять и запустить · ${h.money(hireCost)}`, `Hire and start · ${h.money(hireCost)}`)
+            : h.t('Запустить партию', 'Start batch');
+        button = simButton('launchWorkshopBatch', start, {}, { primary: true });
+    } else if (!line && launchPrinter) {
+        const shortfall = h.money(hireCost - s.money);
+        tip = h.t(`На найм оператора не хватает ${shortfall}. Продайте несколько изделий с ручного принтера.`, `Earn ${shortfall} more to hire an operator. You can sell prints from your manual printer.`);
+        button = manageButton('go', h.t('К ручной печати', 'Back to manual printing'), { page: 'print' }, { primary: true });
     } else if (!line) {
-        tip = h.t('Для партии нужны свободный принтер и оператор. Их можно выбрать на плане и в разделе персонала.', 'The batch needs a free printer and operator. Check the floor plan and staff panel.');
-        button = manageButton('go', h.t('К персоналу', 'Go to staff'), { page: 'staff' });
+        tip = h.t('Для партии нужен свободный принтер. Добавьте его на плане цеха или освободите принтер во вкладке «Линии».', 'The batch needs a free printer. Build one on the floor plan or free up a printer on the Lines tab.');
+        button = manageButton('factoryTab', h.t('Открыть план цеха', 'Open floor plan'), { tab: 'floor' }, { primary: true });
+    } else if (line.blocked === 'staff' || !s.staff.operator) {
+        tip = h.t('Назначьте оператора на этот принтер в разделе «Персонал».', 'Assign an operator to this printer in Staff.');
+        button = manageButton('go', h.t('К персоналу', 'Go to staff'), { page: 'staff' }, { primary: true });
     } else if (!line.product && !line.queue.length) {
         tip = h.t('В партии не хватает изделий. Добавьте их в очередь.', 'Some pieces are missing. Queue the remaining prints.');
         button = simButton('topUpWorkshopLine', h.t('Допечатать партию', 'Queue missing prints'), {}, { primary: true });
@@ -256,12 +292,12 @@ function workshopIntro(s, h) {
         button = simButton('buyMaterial', h.t('Купить PLA', 'Buy PLA'), { id: 'pla' }, { primary: true });
     } else if (line.blocked === 'full') {
         tip = productionBlockLabel(line.blocked, h);
-        button = manageButton('go', h.t('На склад', 'Go to warehouse'), { page: 'warehouse' });
+        button = manageButton('go', h.t('Освободить место на складе', 'Make room in the warehouse'), { page: 'warehouse' }, { primary: true });
     } else {
         tip = line.blocked ? productionBlockLabel(line.blocked, h) : h.t('Линия работает. Готовые утята поступят на склад.', 'The line is running. Finished ducklings will go to storage.');
     }
-    const title = h.t('Первая автоматическая партия', 'First automated batch');
-    return `<article class="mg-room-offer" data-workshop-guide><div class="mg-room-symbol">${icon(h, 'clipboard')}</div><div class="mg-room-copy"><h3>${title}</h3><p>${esc(tip)}</p><div class="mg-room-reqs"><span>${h.t('Готово к отправке', 'Ready to ship')} ${Math.min(available, order.qty)} / ${order.qty}</span><span>${h.money(order.pay)}</span></div></div>${button ? `<div class="mg-room-action">${button}</div>` : ''}</article>`;
+    const title = h.t('Первая партия — 3 утёнка', 'First batch — 3 ducklings');
+    return `<article class="mg-room-offer production-card" data-workshop-guide><div class="mg-room-copy"><h3>${title}</h3><p>${esc(tip)}</p><div class="mg-room-reqs"><span>${h.t('Готово', 'Ready')} ${Math.min(available, order.qty)} / ${order.qty}</span><span>${h.t('За заказ', 'Order payout')} <b>${h.money(order.pay)}</b></span></div></div>${button ? `<div class="mg-room-action">${button}</div>` : ''}</article>`;
 }
 
 function floorView(s, stage, h) {
@@ -468,7 +504,7 @@ export function handleManagementClick(event, run, s, redraw) {
             break;
         }
         case 'factoryTab':
-            if (tab === 'floor' || tab === 'lines') state.factoryTab = tab;
+            if (tab === 'overview' || tab === 'floor' || tab === 'lines') state.factoryTab = tab;
             break;
         case 'clearWork':
             state.build = '';

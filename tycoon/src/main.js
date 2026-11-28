@@ -15,7 +15,7 @@ import { createPlatform } from './platform.js'
 import { createAudio } from './audio.js'
 import { icon, escape, thumbnail, navEntries, sectionCopy, actionError } from './ui.js'
 import { quickCatalogue, fullCatalogue, materialShop, printerShop, printPanel, sceneHud, stageFor, productFor, productName } from './dashboard.js'
-import { renderManagement, handleManagementClick, handleManagementChange, handleManagementDrag, productionBlockLabel } from './management.js'
+import { renderManagement, renderProductionTop, showProductionScene, handleManagementClick, handleManagementChange, handleManagementDrag, productionBlockLabel } from './management.js'
 import { LOCAL_SAVE_KEY as saveKey, LEGACY_SAVE_KEY, parseProgress } from './progress.js'
 import { version } from '../package.json'
 
@@ -135,7 +135,7 @@ function toast(text, error = false) {
 const soundFor = {
   buyPrinter: 'unlock', buyMaterial: 'buy', print: 'start', sell: 'sell', take: 'collect', collect: 'collect',
   shipOrder: 'order', upgradeRoom: 'unlock', hire: 'buy', build: 'buy', research: 'unlock', claimAchievement: 'rare',
-  createLine: 'line', toggleLine: 'line', reward: 'rare'
+  createLine: 'line', launchWorkshopBatch: 'line', toggleLine: 'line', reward: 'rare'
 }
 
 function actionSuccess(type, result, payload) {
@@ -149,6 +149,7 @@ function actionSuccess(type, result, payload) {
   if (type === 'collect') return t('Изделие на полке', 'Print added to the shelf')
   if (type === 'take') return t('Изделие на складе', 'Print moved to storage')
   if (type === 'shipOrder') return t('Заказ отправлен', 'Order shipped')
+  if (type === 'launchWorkshopBatch') return t('Первая партия запущена', 'First batch started')
   if (type === 'upgradeRoom') return t('Пора осваивать новое помещение!', 'Your new workspace is open!')
   if (type === 'reward') return t('Бонус получен', 'Bonus received')
   if (type === 'selectModel' || type === 'selectBlueprint') return state.tier ? t('Чертёж выбран', 'Blueprint selected') : ''
@@ -187,6 +188,7 @@ function run(type, payload = {}) {
 function navigate(next) {
   if (!navEntries.some(([id]) => id === next)) return
   if (next === 'factory' && state.stage < 1 || next === 'staff' && state.stage < 1 || next === 'research' && state.stage < 2) return
+  dom.classList.remove('nav-open')
   if (screen !== next) {
     audio.play('click')
     window.scrollTo(0, 0)
@@ -362,7 +364,10 @@ function draw() {
   const printView = screen === 'print'
   const factoryView = screen === 'factory'
   const collectionView = screen === 'collection'
-  sceneWrap.hidden = !printView && !factoryView && !collectionView && panel !== 'inspect'
+  const productionTop = document.querySelector('#production-top')
+  productionTop.hidden = !factoryView
+  renderInto('production-top', factoryView ? renderProductionTop(state, helpers) : '')
+  sceneWrap.hidden = !(printView || collectionView || panel === 'inspect' || factoryView && showProductionScene())
   sceneWrap.classList.toggle('collection-stage', collectionView)
   sceneWrap.classList.toggle('factory-stage', factoryView)
   sceneWrap.dataset.activeJob = state.job ? 'true' : 'false'
@@ -468,7 +473,6 @@ function dispatch(event) {
   if (!button || button.disabled) return
   const { nav, action, ui } = button.dataset
   if (nav) {
-    dom.classList.remove('nav-open')
     navigate(nav)
     return
   }
@@ -522,6 +526,7 @@ dom.innerHTML = `
     <main class="workspace-content">
       <div id="heading" class="workspace-heading"></div>
       <div class="work-grid">
+        <div id="production-top" class="production-top" hidden></div>
         <section id="scene-stage" class="scene-stage" aria-label="3D" >
           <canvas id="workshop-canvas" tabindex="0"></canvas>
           <div id="scene-hud" class="scene-hud"></div>

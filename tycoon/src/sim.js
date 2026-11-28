@@ -225,7 +225,7 @@ export function migrate(raw, now = Date.now()) {
   s.recentOfflineBonus = rewardFrom(raw.recentOfflineBonus);
   s.boosts.speedUntil = bounded(record(raw.boosts).speedUntil, 0, now + 3600000);
   s.tutorial = integer(raw.tutorial, 0, 4, s.stats.earned > 0 ? 4 : s.tier ? 1 : 0);
-  s.workshopIntroDone = Boolean(raw.workshopIntroDone ?? (s.stage > 1 || s.stats.auto > 0));
+  s.workshopIntroDone = Boolean(raw.workshopIntroDone ?? (s.stats.auto > 0));
   const existingIds = [s.completed, ...s.inventory, ...s.collection, ...s.equipment, ...s.lines, ...s.orders, ...s.lines.map((line) => line.product)]
     .filter(Boolean)
     .map((item) => Number(item.id.match(/-(\d+)$/)?.[1]) || 0);
@@ -326,10 +326,13 @@ export function getWorkshopIntro(s) {
   const openPrinters = s.equipment.filter((device) => device.type === 'printer'
     && !s.lines.some((entry) => entry.printer === device.id));
   const assignedPrinter = openPrinters.find((device) => s.assignments[device.id] === 'operator');
+  const unassignedPrinter = openPrinters.find((device) => !s.assignments[device.id]);
   const freeOperator = assigned(s, 'operator') < workerCount(s, 'operator');
   const printer = line ? named(s.equipment, line.printer) : assignedPrinter ||
-    (freeOperator ? openPrinters.find((device) => !s.assignments[device.id]) : null);
-  return { order, line, printer, available: orderEligible(s, order).length };
+    (freeOperator ? unassignedPrinter : null);
+  const launchPrinter = printer || unassignedPrinter;
+  const hireCost = !printer && launchPrinter ? staff.get('operator').cost : 0;
+  return { order, line, printer, launchPrinter, hireCost, available: orderEligible(s, order).length };
 }
 
 function gain(s, amount) {
@@ -384,7 +387,7 @@ function addOrders(s, now) {
   const preferred = possible.filter((product) => product.tier === s.tier && (!product.materials?.length || product.materials.includes(ore)));
   let added = false;
   const guided = s.stage === 0 && s.tutorial === 4 && !s.stats.orders ? INTRO_ORDERS.first
-    : s.stage === 1 && !s.workshopIntroDone ? INTRO_ORDERS.workshop : null;
+    : s.stage >= 1 && !s.workshopIntroDone ? INTRO_ORDERS.workshop : null;
   if (guided && !named(s.orders, guided.id)) {
     s.orders.unshift({ ...guided, expires: guideDeadline });
     added = true;
@@ -807,19 +810,27 @@ function applyAction(s, type, payload, now) {
       s.lines.push(line);
       return pass({ line });
     }
+    case 'launchWorkshopBatch':
     case 'prepareWorkshopLine': {
       const intro = getWorkshopIntro(s);
       if (!intro || intro.line) return fail('locked');
-      if (!intro.printer) return fail('staff');
+      const start = type === 'launchWorkshopBatch';
+      const printer = start ? intro.launchPrinter : intro.printer;
+      if (!printer) return fail('staff');
       const qty = intro.order.qty - intro.available;
       if (qty <= 0) return fail('invalid');
-      const result = applyAction(s, 'createLine', { printer: intro.printer.id, model: intro.order.model, material: ore }, now);
+      const hire = start && intro.hireCost > 0;
+      if (hire && s.money < intro.hireCost) return fail('funds', { cost: intro.hireCost });
+      if (hire && workerCount(s, 'operator') >= 30) return fail('full');
+      const result = applyAction(s, 'createLine', { printer: printer.id, model: intro.order.model, material: ore }, now);
       if (!result.ok) return result;
+      if (hire) applyAction(s, 'hire', { id: 'operator' }, now);
       const { line } = result;
       s.assignments[line.printer] = 'operator';
       line.orderId = intro.order.id;
       line.repeat = false;
       line.queue.push({ model: line.model, material: line.material, color: line.color, qty });
+      if (start) startLine(line, now);
       return pass({ line });
     }
     case 'topUpWorkshopLine': {

@@ -65,6 +65,7 @@ try {
   await waitState([{ key: `assignments.${starter.id}`, value: 'operator' }]);
 
   await section('factory');
+  await click('[data-manage="factoryTab"][data-tab="floor"]');
   await click('[data-manage="buildPick"][data-id="rack"]');
   await click('[data-manage="tile"][data-x="3"][data-y="2"]');
   await page.waitForFunction(key => JSON.parse(localStorage.getItem(key))?.equipment.some(device => device.x === 3 && device.y === 2), saveKey);

@@ -81,7 +81,7 @@ export const sectionCopy = {
   warehouse: ['Склад продукции', 'Finished goods', 'Управляйте готовыми изделиями.', 'Manage your finished prints.'],
   printers: ['Магазин принтеров', 'Printer shop', 'Пять поколений оборудования для вашего бизнеса.', 'Five generations of equipment for your business.'],
   materials: ['Магазин материалов', 'Material shop', 'Пополните запас и подберите цвет для печати.', 'Restock filament and choose your print colour.'],
-  factory: ['Производство', 'Production', 'Размещайте станки и управляйте линиями.', 'Place machines and manage your production lines.'],
+  factory: ['Производство', 'Production', 'Печатайте партии для заказов и склада.', 'Print batches for orders and storage.'],
   staff: ['Команда', 'Your team', 'Нанимайте и распределяйте сотрудников.', 'Hire people and assign them to jobs.'],
   research: ['Исследования', 'Research', 'Открывайте технологии для производства.', 'Unlock technologies for your business.'],
   achievements: ['Достижения', 'Achievements', 'Статистика и этапы развития вашего дела.', 'Statistics and milestones for your business.']

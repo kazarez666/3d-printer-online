@@ -4,7 +4,7 @@ import { PRODUCTS } from '../src/products.js';
 import { FINISHES, finishOdds, rollFinish } from '../src/economy.js';
 import {
   act, ECONOMY, getCollectionSets, getRoomOffer, getWorkshopIntro, initialState, INTRO_ORDERS, isUnlocked, MATERIALS, migrate, offline,
-  orderEligible, PRINTERS, printProgress, resumeAfterPause, tick, warehouseCapacity,
+  orderEligible, PRINTERS, printProgress, resumeAfterPause, STAFF, tick, warehouseCapacity,
 } from '../src/sim.js';
 
 const origin = 1_700_000_000_000;
@@ -360,6 +360,40 @@ test('the guided workshop batch uses a real operator, queue, stock and one shipm
   equal(restored.stats.shipped, 3);
   equal(getWorkshopIntro(restored), null);
   equal(getWorkshopIntro(migrate(JSON.stringify(restored), p.time())), null);
+});
+
+test('launching the first batch hires once, reuses an available operator, and leaves an unaffordable batch unchanged', () => {
+  const operator = STAFF.find(worker => worker.id === 'operator');
+  const first = player();
+  enterWorkshop(first);
+  first.s.money = operator.cost - 1;
+  equal(getWorkshopIntro(first.s).hireCost, operator.cost);
+  equal(act(first.s, 'launchWorkshopBatch', {}, first.time()).code, 'funds');
+  equal(first.s.money, operator.cost - 1);
+  equal(first.s.staff.operator ?? 0, 0);
+  equal(first.s.lines.length, 0);
+  first.s.money = operator.cost;
+  first.s.stock.pla = 0;
+  const { line } = first.run('launchWorkshopBatch');
+  equal(first.s.money, 0);
+  equal(first.s.staff.operator, 1);
+  equal(first.s.assignments[line.printer], 'operator');
+  equal(line.running, true);
+  equal(line.queue[0].qty, INTRO_ORDERS.workshop.qty);
+  equal(act(first.s, 'launchWorkshopBatch', {}, first.time()).code, 'locked');
+  equal(first.s.lines.length, 1);
+  equal(first.s.staff.operator, 1);
+  equal(line.blocked, 'materials');
+
+  const staffed = player();
+  const printer = enterWorkshop(staffed);
+  staffed.run('hire', { id: 'operator' });
+  staffed.run('assignStaff', { equipment: printer.id, id: 'operator' });
+  staffed.s.money = 0;
+  equal(getWorkshopIntro(staffed.s).hireCost, 0);
+  equal(staffed.run('launchWorkshopBatch').line.printer, printer.id);
+  equal(staffed.s.staff.operator, 1);
+  equal(staffed.s.money, 0);
 });
 
 test('automatic dispatch uses warehoused items and leaves the finished manual print on the bench', () => {
