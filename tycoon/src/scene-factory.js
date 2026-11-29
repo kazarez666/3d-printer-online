@@ -21,6 +21,35 @@ const jacket = [teal, pigment(0xdb9861), lilac, pigment(0x6495d5)];
 const skin = [pigment(0xffbc92), pigment(0xc28561), pigment(0x87585a), pigment(0xd45837)];
 const gridSize = [[1, 1], [4, 3], [5, 4], [7, 5], [9, 6]];
 const cell = 1.46;
+const transferPhases = new Set(['processing', 'inspection', 'packaging', 'warehouse', 'shipping']);
+
+export function readFactoryFrame(view) {
+  const equipment = view.equipment ?? [];
+  const equipmentKey = JSON.stringify(equipment);
+  const staff = view.staff ?? {};
+  const staffCount = Array.isArray(staff) ? staff.length : Object.values(staff).reduce((count, value) => count + (Number(value) || 0), 0);
+  const prints = new Map();
+  const transfers = [];
+  const lineKeys = [];
+  let moving = false;
+  for (const line of view.lines ?? []) {
+    const printing = line.phase === 'printing';
+    if (!printing && !transferPhases.has(line.phase)) continue;
+    const active = !view.paused && line.running && !line.blocked;
+    moving ||= Boolean(active);
+    const progress = line.progress ?? 0;
+    const color = line.product?.color ?? 0xeb9ae6;
+    if (printing) {
+      prints.set(line.printer, { progress, color, active });
+      lineKeys.push(`p/${line.printer}/${progress}/${color}/${Boolean(active)}`);
+    } else {
+      transfers.push(progress);
+      lineKeys.push(`t/${progress}`);
+    }
+  }
+  const key = `${equipmentKey}/${staffCount}/${moving}/${lineKeys.join('|')}`;
+  return { equipment, equipmentKey, staffCount, prints, transfers, moving, key };
+}
 
 function crate(parent, x, y, z, height, wide) {
   return parcel(parent, x, y, z, wide, wide * .88, height, false);
@@ -255,17 +284,17 @@ export function createFactory(parent, stage) {
   const parcels = [];
   let equipmentKey = '';
   let staffCount = 0;
+  let activityTime = 0;
 
   function position(x, y) { return { x: (x - (cols - 1) / 2) * cell, z: (y - (rows - 1) / 2) * cell }; }
 
-  function layout(equipment, staff) {
-    const next = JSON.stringify(equipment);
-    if (equipmentKey !== next) {
-      equipmentKey = next;
+  function layout(frame) {
+    if (equipmentKey !== frame.equipmentKey) {
+      equipmentKey = frame.equipmentKey;
       map.clear();
       releaseBatch(pieces);
       pieces.clear();
-      for (const item of equipment) {
+      for (const item of frame.equipment) {
         const p = position(item.x, item.y);
         const station = group(pieces, p.x, .024, p.z);
         contact(station, 0, .005, 0, 1.35, 1.19, .57);
@@ -274,40 +303,39 @@ export function createFactory(parent, stage) {
         batchStatic(station, [detail.gantry, detail.product, detail.robot]);
         const selector = new T.Mesh(new T.BoxGeometry(1.28, 1.61, 1.30), clickSurface);
         selector.position.y = .80;
+        selector.userData.privateGeometry = true;
         selector.userData.equipmentId = item.id;
         station.add(selector);
         map.set(item.id, { ...item, ...detail, station, selector });
       }
     }
-    const count = Array.isArray(staff) ? staff.length : Object.values(staff ?? {}).reduce((a, b) => a + (Number(b) || 0), 0);
-    if (staffCount !== count) {
-      staffCount = count;
+    if (staffCount !== frame.staffCount) {
+      staffCount = frame.staffCount;
       workers.length = 0;
       actors.clear();
-      for (let i = 0; i < Math.min(14, count); i++) workers.push(employee(actors, i));
+      for (let i = 0; i < Math.min(14, staffCount); i++) workers.push(employee(actors, i));
     }
   }
 
-  function update(manager, elapsed) {
-    const equipment = manager.equipment ?? [];
-    layout(equipment, manager.staff);
-    const printJobs = (manager.lines ?? []).filter(line => line.phase === 'printing');
+  function update(frame, delta) {
+    layout(frame);
+    if (frame.moving) activityTime += delta;
+    const elapsed = activityTime;
     let printerIndex = 0;
     for (const item of map.values()) {
       if (item.robot) item.robot.rotation.y = Math.sin(elapsed * 1.5) * .79;
       if (!item.head) continue;
-      const line = printJobs.find(line => line.printer === item.id);
+      const line = frame.prints.get(item.id);
       printerIndex++;
-      const active = Boolean(line);
-      item.head.position.x = active ? Math.sin(elapsed * 12 + printerIndex) * .28 : .23;
-      item.gantry.position.y = active ? .27 + item.h * (line.progress ?? 0) * .30 : item.h * .8;
-      const productColor = line?.product?.color ?? 0xeb9ae6;
-      if (active && item.miniColor !== productColor) {
+      if (line?.active) item.head.position.x = Math.sin(elapsed * 12 + printerIndex) * .28;
+      else if (!line) item.head.position.x = .23;
+      item.gantry.position.y = line ? .27 + item.h * line.progress * .30 : item.h * .8;
+      if (line && item.miniColor !== line.color) {
         item.product.clear();
-        item.outline = tube(item.product, .10, .12, .30, 0, .15, 0, pigment(productColor), 'y', 9);
-        item.miniColor = productColor;
+        item.outline = tube(item.product, .10, .12, .30, 0, .15, 0, pigment(line.color), 'y', 9);
+        item.miniColor = line.color;
       }
-      item.product.visible = active && (line.progress ?? 0) > 0;
+      item.product.visible = Boolean(line && line.progress > 0);
       if (item.outline) {
         item.product.scale.y = Math.max(.05, line?.progress ?? 0);
       }
@@ -322,14 +350,13 @@ export function createFactory(parent, stage) {
       legs[0].rotation.x = Math.sin(elapsed * 11 + index) * .48;
       legs[1].rotation.x = -legs[0].rotation.x;
     }
-    const moving = (manager.lines ?? []).filter(line => ['processing', 'inspection', 'packaging', 'warehouse', 'shipping'].includes(line.phase));
-    while (parcels.length < Math.min(moving.length, 8)) parcels.push(crate(packets, 0, 0, 0, .24, .34));
+    while (parcels.length < Math.min(frame.transfers.length, 8)) parcels.push(crate(packets, 0, 0, 0, .24, .34));
     for (const [index, packet] of parcels.entries()) {
-      const line = moving[index];
-      packet.visible = Boolean(line);
-      if (!line) continue;
+      const progress = frame.transfers[index];
+      packet.visible = progress !== undefined;
+      if (!packet.visible) continue;
       const base = stage >= 3 ? width / 2 + .79 : width / 2 - .14;
-      packet.position.set(base, stage >= 3 ? .39 : .031, (-.31 + ((line.progress ?? 0) + index * .19) % .63) * depth);
+      packet.position.set(base, stage >= 3 ? .39 : .031, (-.31 + ((progress + index * .19) % .63) * depth));
     }
   }
   return { area, width, depth, update, getSelectables: () => Array.from(map.values(), item => item.selector) };

@@ -91,10 +91,12 @@ try {
   assert.equal(saved.workshopIntroDone, true);
   assert.equal(await guide.count(), 0);
   await page.getByRole('button', { name: 'Настроить линии' }).waitFor();
+  await page.locator('[data-workshop-next-order]').getByRole('button', { name: 'Открыть заказы' }).tap();
+  await page.locator('[data-management="orders"] [data-order-id]').first().waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
   assert.deepEqual(workshop.errors, []);
   await workshop.context.close();
-  console.log('PASS phone: migrate old save → move → guide above scene → hire and launch → buy PLA → ship');
+  console.log('PASS phone: migrate old save → first workshop batch → ship → browse ordinary orders');
 } finally {
   await browser.close();
 }

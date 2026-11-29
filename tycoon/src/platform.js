@@ -35,6 +35,10 @@ export function createPlatform({
   browser = globalThis,
 } = {}) {
   const document = browser.document;
+  const location = browser.location;
+  const forceSdk = new URLSearchParams(location?.search).get('yandex-sdk') === '1';
+  const hostedSdk = Boolean(document && (forceSdk || isYandexHost(location?.hostname)));
+  const expectsSDK = Boolean(browser.YaGames?.init || hostedSdk);
   let sdk;
   let player;
   let initPromise;
@@ -102,9 +106,7 @@ export function createPlatform({
 
   async function initSdk() {
     if (!browser.YaGames?.init) {
-      const location = browser.location;
-      const forceSdk = new URLSearchParams(location?.search).get('yandex-sdk') === '1';
-      if (!document || (!forceSdk && !isYandexHost(location?.hostname))) return {};
+      if (!hostedSdk) return {};
       try {
         await withTimeout(loadScript(document), 3500, 'Yandex Games SDK load timed out');
       } catch (error) {
@@ -236,6 +238,7 @@ export function createPlatform({
   }
 
   return {
+    expectsSDK,
     init() {
       initPromise ??= initSdk();
       return initPromise;

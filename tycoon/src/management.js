@@ -1,6 +1,6 @@
 import * as simulation from './sim.js';
 import { COLLECTIONS, PRODUCTS } from './products.js';
-import { finishFor } from './economy.js';
+import { filamentCost, finishFor } from './economy.js';
 import './management.css';
 
 const productsById = new Map(PRODUCTS.map(product => [product.id, product]));
@@ -186,7 +186,7 @@ function orderPlanEstimate(plan, h) {
         <div><dt>${printCost}</dt><dd data-order-plan-cost>≈ ${costs}</dd></div>${estimateProfit}</dl></div>`;
 }
 
-function orderPlanAction(plan, order, h) {
+function orderPlanAction(plan, s, h) {
     const { kind, code, qty } = plan;
     if (!code && kind) {
         const print = kind === 'batch'
@@ -194,7 +194,7 @@ function orderPlanAction(plan, order, h) {
             : h.t('Напечатать 1 шт.', 'Print 1 item');
         const action = kind === 'batch' ? 'launchOrderBatch' : 'launchOrderPrint';
         const { material, mode, tier, printer, color, grams, materialCost, payrollCost } = plan;
-        const params = { id: order.id, qty, material, mode, tier, color, grams, 'material-cost': materialCost, 'payroll-cost': payrollCost };
+        const params = { id: plan.order.id, qty, material, mode, tier, color, grams, 'material-cost': materialCost, 'payroll-cost': payrollCost };
         if (printer) params.printer = printer;
         return [simButton(action, `${icon(h, 'printer')}${print}`, params, { primary: true }), ''];
     }
@@ -203,15 +203,34 @@ function orderPlanAction(plan, order, h) {
         case 'queued': {
             const { line } = plan;
             if (!line) return [go('print', 'К принтеру', 'Go to printer'), ''];
-            const button = manageButton('go', h.t('К линии', 'Go to line'), { page: 'factory', tab: 'lines' });
-            const detail = !line.running ? productionBlockLabel('paused', h) : line.blocked ? productionBlockLabel(line.blocked, h) : '';
-            return [button, detail];
+            if (!line.running) {
+                const resume = simButton('toggleLine', h.t('Продолжить печать', 'Resume printing'), { id: line.id }, { primary: true });
+                return [resume, productionBlockLabel('paused', h)];
+            }
+            const detail = line.blocked ? productionBlockLabel(line.blocked, h) : '';
+            if (line.blocked === 'materials') {
+                const material = simulation.MATERIALS.find(entry => entry.id === (line.queue[0]?.material ?? line.material));
+                const name = material && h.t(material.ru, material.en);
+                const note = name ? h.t(`Линия ждёт пластик ${name}.`, `The line needs ${name} filament.`) : detail;
+                return [go('materials', 'В магазин пластика', 'Go to filament shop'), note];
+            }
+            if (line.blocked === 'full') return [go('warehouse', 'На склад', 'Go to warehouse'), detail];
+            if (line.blocked === 'staff') return [go('staff', 'К персоналу', 'Go to staff'), detail];
+            return [manageButton('go', h.t('К линии', 'Go to line'), { page: 'factory', tab: 'lines', id: line.id }), detail];
         }
         case 'busy':
             return [go('print', 'К принтеру', 'Go to printer'), h.t('Завершите текущую работу на личном принтере.', 'Finish the current work at your personal printer.')];
         case 'materials': {
             const grams = h.fmt(plan.shortage);
-            return [go('materials', 'В магазин пластика', 'Go to filament shop'), h.t(`Не хватает ${grams} г пластика.`, `You need ${grams} g more filament.`)];
+            const note = h.t(`Не хватает ${grams} г пластика.`, `You need ${grams} g more filament.`);
+            const material = simulation.MATERIALS.find(entry => entry.id === plan.material);
+            if (!material || plan.shortage > material.grams * 4) {
+                return [go('materials', 'В магазин пластика', 'Go to filament shop'), note];
+            }
+            const cost = filamentCost(material, plan.shortage);
+            if (cost > s.money) return [go('materials', 'В магазин пластика', 'Go to filament shop'), note];
+            const purchase = h.t(`Купить ${grams} г · ${h.money(cost)}`, `Buy ${grams} g · ${h.money(cost)}`);
+            return [simButton('buyMaterial', purchase, { id: material.id, grams: plan.shortage }, { primary: true }), note];
         }
         case 'full':
             return [go('warehouse', 'На склад', 'Go to warehouse'), h.t('Освободите место на складе для партии.', 'Make room in the warehouse for this batch.')];
@@ -248,7 +267,7 @@ function orderCard(order, s, h) {
     } else if (first) {
         action = manageButton('printOrder', `${icon(h, 'printer')}${h.t('Выбрать модель', 'Select model')}`, { id: order.id }, { disabled: Boolean(s.job || s.completed) });
     } else {
-        const [button, detail] = orderPlanAction(plan, order, h);
+        const [button, detail] = orderPlanAction(plan, s, h);
         action = button;
         quote = orderPlanEstimate(plan, h);
         const pending = plan.pending > 0 ? h.t(`В печати или очереди ${h.fmt(plan.pending)} шт.`, `${h.fmt(plan.pending)} in print or queue.`) : '';
@@ -331,18 +350,23 @@ export function renderProductionTop(s, h) {
 }
 
 function productionOverview(s, h) {
+    const suggestOrders = s.stage === 1 && s.workshopIntroDone;
+    const nextOrder = suggestOrders ? `<article class="mg-room-offer production-card" data-workshop-next-order><div class="mg-room-copy">
+        <h3>${h.t('Партии для заказов', 'Print batches for orders')}</h3>
+        <p>${h.t('В карточке заказа можно запустить печать недостающих изделий и отправить готовую партию.', 'Open an order to print the missing items and ship the finished batch.')}</p>
+        </div><div class="mg-room-action">${manageButton('browseOrders', h.t('Открыть заказы', 'Open orders'), {}, { primary: true })}</div></article>` : '';
     const inventory = manageButton('go', h.t('На склад', 'Go to warehouse'), { page: 'warehouse' });
-    const orders = manageButton('go', h.t('К заказам', 'Browse orders'), { page: 'orders' });
-    const lines = manageButton('factoryTab', h.t('Настроить линии', 'Manage lines'), { tab: 'lines' }, { primary: true });
+    const orders = suggestOrders ? '' : manageButton('go', h.t('К заказам', 'Browse orders'), { page: 'orders' });
+    const lines = manageButton('factoryTab', h.t('Настроить линии', 'Manage lines'), { tab: 'lines' }, { primary: !suggestOrders });
     if (!s.lines.length) {
         const detail = s.staff.operator
             ? h.t('Во вкладке «Линии» выберите модель для принтера и добавьте партию в очередь.', 'On the Lines tab, choose a model for a printer and add a batch to its queue.')
             : h.t('Наймите оператора, затем выберите модель и размер партии во вкладке «Линии».', 'Hire an operator, then choose a model and batch size on the Lines tab.');
         const action = s.staff.operator ? lines : manageButton('go', h.t('К найму оператора', 'Go to hiring'), { page: 'staff' }, { primary: true });
-        return `<article class="mg-room-offer production-card"><div class="mg-room-copy"><h3>${h.t('Запустите линию печати', 'Start a production line')}</h3><p>${detail}</p></div><div class="mg-room-action">${action}</div></article>`;
+        return `${nextOrder}<article class="mg-room-offer production-card"><div class="mg-room-copy"><h3>${h.t('Запустите линию печати', 'Start a production line')}</h3><p>${detail}</p></div><div class="mg-room-action">${action}</div></article>`;
     }
     const activity = simulation.getProduction(s);
-    return `<div class="mg-stat-row">${stat(h, 'printer', `${activity.running} / ${activity.lanes}`, h.t('Запущено линий', 'Lines running'))}${stat(h, 'bolt', `${h.fmt(activity.rate)} ${h.t('шт/мин', 'pcs/min')}`, h.t('Производительность', 'Throughput'))}${stat(h, 'package', h.fmt(activity.waiting), h.t('Линий в ожидании', 'Lines waiting'))}${stat(h, 'coin', h.money(activity.profit), h.t('Прибыль за минуту', 'Profit per minute'))}</div><div class="mg-tabs">${lines}${inventory}${orders}</div>`;
+    return `${nextOrder}<div class="mg-stat-row">${stat(h, 'printer', `${activity.running} / ${activity.lanes}`, h.t('Запущено линий', 'Lines running'))}${stat(h, 'bolt', `${h.fmt(activity.rate)} ${h.t('шт/мин', 'pcs/min')}`, h.t('Производительность', 'Throughput'))}${stat(h, 'package', h.fmt(activity.waiting), h.t('Линий в ожидании', 'Lines waiting'))}${stat(h, 'coin', h.money(activity.profit), h.t('Прибыль за минуту', 'Profit per minute'))}</div><div class="mg-tabs">${lines}${inventory}${orders}</div>`;
 }
 
 function workshopIntro(s, h) {
@@ -478,7 +502,7 @@ function lineCard(line, printer, s, h) {
     const base = line.blocked ? productionBlockLabel(line.blocked, h) : label(phaseNames[line.phase], h, ['Ожидание', 'Idle']);
     const running = Boolean(line.running);
     const progress = Math.max(0, Math.min(1, Number(line.progress) || 0));
-    return `<article class="mg-line-card"><div class="mg-subheading"><div>${icon(h, 'printer')}<h3>${h.t('Линия', 'Line')} ${printer.x + 1}.${printer.y + 1} · ${esc(itemName(productsById.get(line.model), h))}</h3><p class="${line.blocked ? 'mg-warning' : ''}">${esc(base)} · ${h.t('Выпущено', 'Produced')} ${h.fmt(line.produced || 0)}</p></div><div class="mg-inline-actions">${simButton('toggleLine', `${icon(h, running ? 'check' : 'play')}${running ? h.t('Пауза', 'Pause') : h.t('Запустить', 'Start')}`, { id: line.id }, { primary: !running })}${simButton('removeLine', icon(h, 'close'), { id: line.id }, { disabled: running || (line.phase !== 'idle' && line.phase != null), title: h.t('Удалить линию', 'Remove line') })}</div></div>
+    return `<article class="mg-line-card" data-line-id="${esc(line.id)}"><div class="mg-subheading"><div>${icon(h, 'printer')}<h3>${h.t('Линия', 'Line')} ${printer.x + 1}.${printer.y + 1} · ${esc(itemName(productsById.get(line.model), h))}</h3><p class="${line.blocked ? 'mg-warning' : ''}">${esc(base)} · ${h.t('Выпущено', 'Produced')} ${h.fmt(line.produced || 0)}</p></div><div class="mg-inline-actions">${simButton('toggleLine', `${icon(h, running ? 'check' : 'play')}${running ? h.t('Пауза', 'Pause') : h.t('Запустить', 'Start')}`, { id: line.id }, { primary: !running })}${simButton('removeLine', icon(h, 'close'), { id: line.id }, { disabled: running || (line.phase !== 'idle' && line.phase != null), title: h.t('Удалить линию', 'Remove line') })}</div></div>
         ${linePipeline(line.phase, h)}${meter(progress, 1, h.t('Текущий этап', 'Active stage'))}${lineInputs(config, line.id, printer, s, h)}<div class="mg-line-queue"><label class="mg-field">${h.t('Размер партии', 'Batch size')}<select data-manage-field="lineQty" data-id="${esc(line.id)}">${[1, 5, 10, 20, 50, 100].map(qty => option(qty, `×${qty}`, config.qty === qty)).join('')}</select></label>${manageButton('queueLine', `${icon(h, 'plus')}${h.t('В очередь', 'Add to queue')}`, { id: line.id }, { primary: true })}${manageButton('applyLine', h.t('Сохранить параметры', 'Apply setup'), { id: line.id })}<span>${h.t('В очереди', 'Queued')} · <strong>${h.fmt(queued)}</strong></span></div>
         <div class="mg-line-options">${toggleInput(line, 'repeat', h.t('Повторять', 'Repeat'))}${toggleInput(line, 'autoBuy', h.t('Автозакупка', 'Auto resupply'), !canManage)}${toggleInput(line, 'autoSell', h.t('Автопродажа', 'Auto sell'), !canManage)}${!canManage ? `<small>${h.t('Автозакупка и автопродажа открываются с менеджером.', 'A manager unlocks automatic sourcing and sales.')}</small>` : orderBinding(line, printer, s, h)}</div>${queueSummary(line, h)}</article>`;
 }
@@ -587,6 +611,13 @@ export function handleManagementClick(event, run, s, redraw) {
         case 'go':
             if (page === 'factory' && tab === 'lines') state.factoryTab = tab;
             callbacks.navigate?.(page);
+            if (page === 'factory' && tab === 'lines' && id) {
+                document.querySelector(`[data-line-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' });
+            }
+            return true;
+        case 'browseOrders':
+            state.orderFilter = '';
+            callbacks.navigate?.('orders');
             return true;
         case 'inspect': {
             state.inspect = id || '';
@@ -714,7 +745,7 @@ export function handleManagementChange(event, run, s, redraw) {
 
 let draggedStation = null;
 
-export function handleManagementDrag(event, run, game, redraw) {
+export function handleManagementDrag(event, run, game, redraw, withProgressLock) {
     const board = event.target.closest('.management[data-management="factory"]');
     const grid = board?.querySelector('.mg-floor-grid');
     if (event.type === 'dragend') {
@@ -745,11 +776,13 @@ export function handleManagementDrag(event, run, game, redraw) {
     const y = Number(destination.dataset.y);
     draggedStation = null;
     delete grid.dataset.dragging;
-    const result = isMove ? run('move', { id, x, y }) : run('build', { type: id, x, y, tier: selectedBuildTier(game) });
-    if (result?.ok) {
-        state.move = '';
-        state.build = '';
-        redraw?.();
-    }
+    withProgressLock(() => {
+        const result = isMove ? run('move', { id, x, y }) : run('build', { type: id, x, y, tier: selectedBuildTier(game) });
+        if (result?.ok) {
+            state.move = '';
+            state.build = '';
+            redraw?.();
+        }
+    });
     return true;
 }

@@ -148,6 +148,8 @@ h1, h2, h3, p { margin: 0; }
 .orbit-icon { display: inline-flex; color: #9dc9ca; }
 .factory-stage { height: clamp(320px,50vh,580px); }
 .renderer-fallback { display: grid; place-content: center; justify-items: center; text-align: center; gap: 12px; padding: 25px; color: var(--muted); }
+.without-3d .scene-bottom { display: none; }
+.renderer-fallback p { font-size: 12px; }
 
 .controls-panel {
   grid-column: 2; grid-row: 1 / span 2; min-width: 0; border: 1px solid #344354; border-radius: 13px;
@@ -296,6 +298,10 @@ h1, h2, h3, p { margin: 0; }
 .mobile-nav { display: none; }
 
 .dialog-layer { position: fixed; z-index: 16; inset: 0; display: grid; place-items: center; padding: 12px; }
+.startup-status {
+  position: fixed; z-index: 19; inset: 0; display: grid; place-items: center; padding: 16px;
+  background: #10161f; color: var(--accent); text-align: center; font-weight: 600;
+}
 .dialog-scrim { position: absolute; inset: 0; background: #07111cbe; backdrop-filter: blur(5px); }
 .dialog { background: linear-gradient(155deg,#243648,#1a2634); border: 1px solid #527076; border-radius: 13px; box-shadow: 0 25px 105px #03080fc9; width: min(100%,450px); max-height: 94svh; z-index: 1; overflow: auto; }
 .dialog header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 13px 15px; border-bottom: 1px solid #415467; }

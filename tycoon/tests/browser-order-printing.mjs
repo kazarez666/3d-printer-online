@@ -86,6 +86,7 @@ try {
     kind: 'wholesale', qty: 10, minQuality: 89, color: clientColor, pay: 2_000,
   });
   assert.equal(orderEligible(bulk.state, contract).length, 4);
+  bulk.state.stock.petg = 44;
 
   const mobile = await open(bulk.state, {
     viewport: { width: 360, height: 640 }, locale: 'ru-RU', isMobile: true, hasTouch: true,
@@ -110,6 +111,12 @@ try {
   assert.match(await estimate.locator('[data-order-plan-cost]').innerText(), /\$106\b/);
   assert.match(await estimate.locator('[data-order-plan-profit]').innerText(), /\$1\s?894\b/);
   assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth), 360);
+  const topUp = card.locator('[data-action="buyMaterial"][data-id="petg"][data-grams="76"]');
+  assert.match(await topUp.innerText(), /76\s*г.*\$45/);
+  const beforeTopUp = (await savedState(phone)).money;
+  await topUp.tap();
+  await phone.waitForFunction(key => JSON.parse(localStorage.getItem(key))?.stock.petg === 120, LOCAL_SAVE_KEY);
+  assert.equal((await savedState(phone)).money, beforeTopUp - 45);
   if (process.env.TYCOON_ORDER_CAPTURE) {
     await card.evaluate(element => element.scrollIntoView({ block: 'center' }));
     await card.screenshot({ path: process.env.TYCOON_ORDER_CAPTURE });

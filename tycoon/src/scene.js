@@ -3,7 +3,7 @@ import { createProduct } from './products.js';
 import { ball, batchStatic, box, brass, contact, cyanLED, graphite, grain, group, lumens, metal, pigment, releaseBatch, sign, teal, tube, violetLED, warmLED } from './scene-assets.js';
 import { createRoom, parcel } from './scene-room.js';
 import { createPrinter, moveNozzle, setupFilament } from './scene-printer.js';
-import { createFactory } from './scene-factory.js';
+import { createFactory, readFactoryFrame } from './scene-factory.js';
 
 const clamp = T.MathUtils.clamp;
 const lerp = T.MathUtils.lerp;
@@ -382,6 +382,7 @@ export function createScene(canvas, options = {}) {
   inspection.pedestal.visible = false;
   const factoryStages = new Map();
   let activeFactory = null;
+  let factoryFrame = null;
   const cameraPosition = new T.Vector3();
   const cameraTarget = new T.Vector3();
   const expectedTarget = new T.Vector3();
@@ -411,13 +412,16 @@ export function createScene(canvas, options = {}) {
   let previousPrinting = false;
   let view = {};
   let shownProgress = 0;
-  let dirtyUntil = Infinity;
+  let dirtyUntil = 0;
+  let invalidated = true;
   let finishMark = '';
   let lastQuality = '';
   let lastRenderedAt = 0;
   let quality = 'auto';
   let reportedAt = 0;
   let aspect = 1.78;
+  let canvasWidth = 0;
+  let canvasHeight = 0;
   let initializedCamera = false;
   let visible = true;
   let disposed = false;
@@ -433,19 +437,32 @@ export function createScene(canvas, options = {}) {
   const started = timestamp();
   let last = started;
 
+  function requestFrame() {
+    if (!frameHandle && visible && !document.hidden && !disposed) frameHandle = requestAnimationFrame(draw);
+  }
+
+  function invalidate(seconds = 0) {
+    invalidated = true;
+    dirtyUntil = Math.max(dirtyUntil, timestamp() + seconds);
+    requestFrame();
+  }
+
   function resize() {
     const { clientWidth, clientHeight } = canvas;
     const width = Math.max(1, clientWidth);
     const height = Math.max(1, clientHeight);
+    if (width === canvasWidth && height === canvasHeight) return;
+    canvasWidth = width;
+    canvasHeight = height;
     aspect = width / height;
     camera.aspect = aspect;
     renderer.setSize(width, height, false);
     camera.updateProjectionMatrix();
-    dirtyUntil = timestamp() + .19;
+    invalidate(.19);
   }
 
-  function resetCamera() { Object.assign(orbit, { theta: 0, phi: 0, zoom: 1, x: 0, z: 0 }); dirtyUntil = timestamp() + .8; }
-  function setZoom(delta) { orbit.zoom = clamp(orbit.zoom * Math.exp(-Number(delta) * .16), .55, 2.15); dirtyUntil = timestamp() + .64; }
+  function resetCamera() { Object.assign(orbit, { theta: 0, phi: 0, zoom: 1, x: 0, z: 0 }); invalidate(.8); }
+  function setZoom(delta) { orbit.zoom = clamp(orbit.zoom * Math.exp(-Number(delta) * .16), .55, 2.15); invalidate(.64); }
   function wheel(event) {
     event.preventDefault();
     setZoom(-event.deltaY / 120);
@@ -463,7 +480,7 @@ export function createScene(canvas, options = {}) {
   function pointerMove(event) {
     const previous = pointers.get(event.pointerId);
     if (!previous) return;
-    dirtyUntil = timestamp() + .8;
+    invalidate(.8);
     const dx = event.clientX - previous[0];
     const dy = event.clientY - previous[1];
     pointers.set(event.pointerId, [event.clientX, event.clientY]);
@@ -515,7 +532,7 @@ export function createScene(canvas, options = {}) {
     else if (event.key === 'ArrowDown') orbit.phi = clamp(orbit.phi + .09, -.29, .43);
     else return;
     event.preventDefault();
-    dirtyUntil = timestamp() + .64;
+    invalidate(.64);
   }
   const noContextMenu = event => event.preventDefault();
   const events = { wheel, pointerdown: pointerDown, pointermove: pointerMove, pointerup: pointerEnd, pointercancel: pointerEnd, lostpointercapture: pointerEnd, keydown, contextmenu: noContextMenu };
@@ -524,13 +541,19 @@ export function createScene(canvas, options = {}) {
   canvas.style.touchAction = 'none';
   const resizeObserver = new ResizeObserver(resize);
   resizeObserver.observe(canvas);
-  const visibilityObserver = new IntersectionObserver(([observer]) => { visible = observer.isIntersecting; });
+  const visibilityObserver = new IntersectionObserver(([observer]) => {
+    visible = observer.isIntersecting;
+    if (visible) invalidate();
+  });
   visibilityObserver.observe(canvas);
+  const resumeScene = () => { if (!document.hidden) invalidate(); };
+  document.addEventListener('visibilitychange', resumeScene);
   resize();
 
   function homeEquipment(nextTier, elapsed) {
     if (nextTier === tier) return;
     unpackedTime = awaitingFirstPrinter && nextTier === 1 ? elapsed : -5;
+    if (unpackedTime === elapsed) invalidate(.74);
     if (nextTier) awaitingFirstPrinter = false;
     tier = nextTier;
     if (designer) designer.cleanup();
@@ -595,7 +618,10 @@ export function createScene(canvas, options = {}) {
       activeLayer.material.color.set(color).lerp(new T.Color(0xffe8f8), .58);
     }
     changePart(model, color, view.material, view.finish);
-    if (view.ready && !previousReady) readyTime = elapsed;
+    if (view.ready && !previousReady) {
+      readyTime = elapsed;
+      invalidate(1.24);
+    }
     previousReady = Boolean(view.ready);
     if (view.printing && !previousPrinting) shownProgress = Math.max(0, view.progress ?? 0);
     previousPrinting = Boolean(view.printing);
@@ -708,15 +734,23 @@ export function createScene(canvas, options = {}) {
     camera.updateProjectionMatrix();
   }
 
+  function animatedScene() {
+    if (mode === 'factory') return factoryFrame?.moving;
+    if (mode === 'printer') return view.printing && !view.paused;
+    return mode === 'inspect' || (mode === 'collection' && view.collectionModel);
+  }
+
   function draw() {
-    if (disposed) return;
-    frameHandle = requestAnimationFrame(draw);
+    frameHandle = 0;
+    if (disposed || !visible || document.hidden) return;
     const now = timestamp();
-    if (!visible || document.hidden) return;
-    const canAnimate = (view.printing && !view.paused) || mode === 'factory' || mode === 'inspect' || (mode === 'collection' && view.collectionModel);
-    if (!canAnimate && now > dirtyUntil) return;
+    if (!invalidated && !animatedScene() && lastRenderedAt >= dirtyUntil) return;
     const maxFps = quality === 'high' ? 60 : quality === 'low' || software ? 30 : 48;
-    if (now - lastRenderedAt < 1 / maxFps - .003) return;
+    if (now - lastRenderedAt < 1 / maxFps - .003) {
+      requestFrame();
+      return;
+    }
+    invalidated = false;
     const delta = Math.min(.1, now - last);
     last = now;
     lastRenderedAt = now;
@@ -728,23 +762,25 @@ export function createScene(canvas, options = {}) {
       bookcase.update(view.collection, view.collectionModel, lastStage);
       bookcase.spin(elapsed);
     }
-    if (mode === 'factory' && activeFactory) activeFactory.update(view, elapsed);
+    if (mode === 'factory' && factoryFrame) activeFactory.update(factoryFrame, delta);
     if (mode === 'inspect') inspection.update(view, elapsed, pointers.size > 0);
     setCamera(delta);
     renderer.render(scene, camera);
+    if (invalidated || animatedScene() || lastRenderedAt < dirtyUntil) requestFrame();
   }
 
-  frameHandle = requestAnimationFrame(draw);
   return {
     update(nextView = {}) {
       view = nextView;
       if (view.tier === 0) awaitingFirstPrinter = true;
       reportedAt = timestamp();
+      factoryFrame = view.mode === 'factory' && !view.inspect ? readFactoryFrame(view) : null;
       const collectionKey = view.mode === 'collection' ? view.collection?.map(item => `${item.model}/${item.slot}/${item.color}/${item.finish}`).join('|') : '';
-      const signature = `${view.tier}/${view.stage}/${view.mode}/${view.model}/${view.color}/${view.material}/${view.finish}/${view.ready}/${view.printing}/${view.paused}/${view.glow}/${view.collectionModel}/${collectionKey}/${view.inspect}`;
+      const details = factoryFrame?.key ?? `${view.tier}/${view.model}/${view.color}/${view.material}/${view.finish}/${view.ready}/${view.printing}/${view.paused}/${view.glow}/${view.collectionModel}/${collectionKey}`;
+      const signature = `${view.stage}/${view.mode}/${view.inspect}/${details}`;
       if (signature !== finishMark) {
         finishMark = signature;
-        dirtyUntil = reportedAt + (view.ready ? 1.24 : .79);
+        invalidate(factoryFrame ? 0 : view.ready ? 1.24 : .79);
       }
       quality = view.quality ?? 'auto';
       if (lastQuality !== quality) {
@@ -752,6 +788,7 @@ export function createScene(canvas, options = {}) {
         const pixelRatio = quality === 'low' ? .75 : quality === 'high' ? 1.78 : options.pixelRatio ?? (software ? .84 : 1.28);
         renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelRatio));
         resize();
+        invalidate();
       }
     },
     resize,
@@ -763,6 +800,7 @@ export function createScene(canvas, options = {}) {
       for (const [name, callback] of Object.entries(events)) canvas.removeEventListener(name, callback);
       resizeObserver.disconnect();
       visibilityObserver.disconnect();
+      document.removeEventListener('visibilitychange', resumeScene);
       designer?.cleanup();
       bookcase.dispose();
       inspection.dispose();

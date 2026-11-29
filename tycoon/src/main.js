@@ -27,7 +27,6 @@ let screen = 'print'
 let panel = ''
 let filter = 'all'
 let inspection = null
-let customerActions = 0
 let pauseStarted = null
 let previousInterstitial = Date.now()
 let adPending = false
@@ -40,6 +39,8 @@ let scene
 let pointerActiveUntil = 0
 let pendingDraw = false
 let lastDraw = 0
+let progressLockHeld = false
+let focusBeforePanel
 const rendered = new Map()
 
 function readLocal(key) {
@@ -58,7 +59,6 @@ let observedLocal = readLocal(saveKey)
 const saved = loadLocal(observedLocal)
 let state = saved ? migrate(saved, Date.now()) : initialState(Date.now())
 if (!state.settings.locale) state.settings.locale = browserLocale
-if (saved) report = offline(state, Date.now())
 
 const platform = createPlatform({
   onPause() {
@@ -73,6 +73,8 @@ const platform = createPlatform({
     refreshFrame()
   }
 })
+let waitingForProgress = platform.expectsSDK
+if (saved && !waitingForProgress) report = offline(state, Date.now())
 
 const locale = () => validLocale(state.settings.locale)
 const t = (ru, en) => locale() === 'ru' ? ru : en
@@ -116,12 +118,24 @@ function commitSave(cloud) {
   if (cloud && platformReady) platform.save(record)
 }
 
-function save(cloud = false) {
-  if (!navigator.locks?.request) {
-    commitSave(cloud)
+function withProgressLock(work) {
+  if (progressLockHeld || !navigator.locks?.request) {
+    work()
     return
   }
-  navigator.locks.request(saveKey, () => commitSave(cloud)).catch(() => commitSave(cloud))
+  let acquired = false
+  navigator.locks.request(saveKey, () => {
+    acquired = true
+    progressLockHeld = true
+    try { work() } finally { progressLockHeld = false }
+  }).catch(error => {
+    if (!acquired) work()
+    else queueMicrotask(() => { throw error })
+  })
+}
+
+function save(cloud = false) {
+  if (!waitingForProgress) withProgressLock(() => commitSave(cloud))
 }
 
 function toast(text, error = false) {
@@ -141,7 +155,9 @@ const soundFor = {
 
 function actionSuccess(type, result, payload) {
   if (type === 'buyPrinter') return t('Принтер куплен', 'Printer purchased')
-  if (type === 'buyMaterial') return t('Катушка на складе', 'Spool in stock')
+  if (type === 'buyMaterial') return payload.grams == null
+    ? t('Катушка на складе', 'Spool in stock')
+    : t(`Добавлено ${fmt(result.grams)} г пластика`, `Added ${fmt(result.grams)} g of filament`)
   if (type === 'sell' && result.firstSaleBonus && state.orders.some(order => order.id === INTRO_ORDERS.first.id)) {
     return t('Изделие продано. Появился первый заказ!', 'Print sold. Your first order is available!')
   }
@@ -160,7 +176,7 @@ function actionSuccess(type, result, payload) {
 }
 
 function run(type, payload = {}) {
-  if (adPending && type !== 'reward') return { ok: false }
+  if (waitingForProgress || adPending && type !== 'reward') return { ok: false }
   if (syncLocal()) {
     toast(t('Прогресс обновлён из другой вкладки. Повторите действие.', 'Progress updated from another tab. Try the action again.'))
     return { ok: false }
@@ -173,17 +189,16 @@ function run(type, payload = {}) {
     toast(actionError(result.code, t), true)
     return result
   }
-  customerActions++
-  audio.play(soundFor[type] || 'click')
-  if ((type === 'buyPrinter' || type === 'usePrinter') && screen === 'printers') navigate('print')
-  if (type === 'launchOrderPrint') navigate('print')
-  if (type === 'take' && payload.returnToOrders === 'true') navigate('orders')
-  if (type === 'upgradeRoom') navigate(result.stage === 1 ? 'factory' : 'print')
   if (type === 'settings') {
     audio.configure(state.settings)
     if (payload.locale) state.settings.localeManual = true
   }
   save(true)
+  audio.play(soundFor[type] || 'click')
+  if ((type === 'buyPrinter' || type === 'usePrinter') && screen === 'printers') navigate('print')
+  if (type === 'launchOrderPrint') navigate('print')
+  if (type === 'take' && payload.returnToOrders === 'true') navigate('orders')
+  if (type === 'upgradeRoom') navigate(result.stage === 1 ? 'factory' : 'print')
   draw()
   const feedback = actionSuccess(type, result, payload)
   if (feedback) toast(feedback)
@@ -207,8 +222,7 @@ function navigate(next) {
 function inspect(item) {
   if (!item) return
   inspection = item
-  panel = 'inspect'
-  draw()
+  setPanel('inspect')
 }
 
 function sectionButton(id) {
@@ -334,22 +348,31 @@ function renderModal() {
   renderInto('dialog-layer', `<div class="dialog-scrim" data-ui="close"></div><section class="dialog" role="dialog" aria-modal="true" aria-label="${escape(title)}"><header><h2>${escape(title)}</h2>${close}</header><div class="dialog-content">${content}</div></section>`)
 }
 
+function focusSelector(element) {
+  if (!element) return ''
+  if (element.id) return '#' + CSS.escape(element.id)
+  const keys = ['action', 'nav', 'ui', 'manage', 'id', 'type', 'x', 'y', 'tab', 'tier']
+    .filter(key => element.dataset?.[key] !== undefined)
+  return keys.map(key => `[data-${key}="${CSS.escape(element.dataset[key])}"]`).join('')
+}
+
 function renderInto(id, markup) {
   if (rendered.get(id) === markup) return
   const host = document.getElementById(id)
   const focused = document.activeElement
-  let focusSelector
-  if (focused && host.contains(focused)) {
-    if (focused.id) focusSelector = '#' + CSS.escape(focused.id)
-    else {
-      const keys = ['action', 'nav', 'ui', 'manage', 'id', 'type', 'x', 'y', 'tab', 'tier']
-        .filter(key => focused.dataset[key] !== undefined)
-      if (keys.length) focusSelector = keys.map(key => `[data-${key}="${CSS.escape(focused.dataset[key])}"]`).join('')
-    }
-  }
+  const restore = focused && host.contains(focused) ? focusSelector(focused) : ''
   host.innerHTML = markup
   rendered.set(id, markup)
-  if (focusSelector) host.querySelector(focusSelector)?.focus({ preventScroll: true })
+  if (restore) host.querySelector(restore)?.focus({ preventScroll: true })
+}
+
+function renderStartup() {
+  const blocked = waitingForProgress || Boolean(panel && panel !== 'inspect')
+  for (const node of dom.querySelectorAll('#header, .game-body, #mobile-nav, #footer')) node.inert = blocked
+  document.getElementById('startup-status').hidden = !waitingForProgress
+  renderInto('startup-status', waitingForProgress
+    ? `<p>${t('Загружаем сохранение…', 'Loading your save…')}</p>`
+    : '')
 }
 
 function draw() {
@@ -376,8 +399,14 @@ function draw() {
   sceneWrap.hidden = !(printView || collectionView || panel === 'inspect' || factoryView && showProductionScene())
   sceneWrap.classList.toggle('collection-stage', collectionView)
   sceneWrap.classList.toggle('factory-stage', factoryView)
+  sceneWrap.classList.toggle('without-3d', sceneFailed)
   sceneWrap.dataset.activeJob = state.job ? 'true' : 'false'
   renderInto('scene-hud', sceneHud(state, helpers, mainSceneMode()))
+  if (sceneFailed) {
+    const item = panel === 'inspect' ? inspection : printView && state.tier ? state.job || state.completed || state : null
+    renderInto('renderer-fallback', `${item ? thumbnail(item.model, '', item.color) : icon('printer', 54)}
+      <p>${t('3D недоступно. Играть можно в 2D.', '3D is unavailable. You can keep playing in 2D.')}</p>`)
+  }
   document.querySelector('#controls').hidden = !printView
   renderInto('controls', printView ? printPanel(state, helpers) : '')
   renderInto('screen-content', printView ? quickCatalogue(state, helpers) : screen === 'catalog' ? fullCatalogue(state, helpers, filter) :
@@ -390,6 +419,7 @@ function draw() {
     <div class="footer-stats">${icon('layers', 14)} ${t('Напечатано','Printed')} <b>${fmt(state.stats.printed)}</b><span></span>${icon('archive', 14)} ${t('В коллекции','Collected')} <b>${state.collection.length}</b></div>
     ${state.tier && platform.rewardedAvailable?.() ? `<button type="button" class="text-button ad-bonus" data-ui="reward">${icon('bolt',14)} ${t(`Видео +${ECONOMY.rewardMaterialGrams} г PLA`, `Video +${ECONOMY.rewardMaterialGrams} g PLA`)}</button>` : `<div class="footer-version">v${version}</div>`}`)
   renderModal()
+  renderStartup()
   refreshFrame()
   requestAnimationFrame(() => scene?.resize())
 }
@@ -441,11 +471,21 @@ function refreshFrame() {
 }
 
 function setPanel(next) {
+  if (waitingForProgress) return
+  if (next && !panel) {
+    focusBeforePanel = { element: document.activeElement, selector: focusSelector(document.activeElement) }
+  }
   panel = next
   if (next !== 'inspect') inspection = null
   platform.setPlaying(!['menu', 'settings'].includes(panel))
   draw()
-  if (next && next !== 'inspect') document.querySelector('.close-modal')?.focus()
+  if (next) document.querySelector('.close-modal')?.focus()
+  else if (focusBeforePanel) {
+    const { element, selector } = focusBeforePanel
+    const restored = element?.isConnected ? element : selector && document.querySelector(`${selector}:not([hidden])`)
+    restored?.focus?.({ preventScroll: true })
+    focusBeforePanel = null
+  }
 }
 
 async function maybeInterstitial() {
@@ -463,7 +503,7 @@ async function rewarded() {
   const id = window.crypto?.randomUUID?.() ?? `ad-${Date.now()}`
   let shown = false
   try { shown = await platform.rewarded() } finally { adPending = false }
-  if (shown) run('reward', { id, kind: 'material' })
+  if (shown) withProgressLock(() => run('reward', { id, kind: 'material' }))
   else toast(t('Видео недоступно', 'Video unavailable'), true)
 }
 
@@ -474,6 +514,7 @@ function fullscreen() {
 }
 
 function dispatch(event) {
+  if (waitingForProgress) return
   if (handleManagementClick(event, run, state, draw)) return
   const button = event.target.closest('button,[data-ui]')
   if (!button || button.disabled) return
@@ -545,6 +586,7 @@ dom.innerHTML = `
   </div>
   <nav class="mobile-nav" id="mobile-nav"></nav>
   <footer class="footer" id="footer"></footer>
+  <div id="startup-status" class="startup-status" role="status" hidden></div>
   <div id="dialog-layer" class="dialog-layer" hidden></div>
   <div id="toast" class="toast-region" aria-live="polite"></div>
 `
@@ -559,18 +601,25 @@ try {
   } })
 } catch (error) {
   sceneFailed = true
-  const fallback = document.querySelector('#renderer-fallback')
-  fallback.hidden = false
-  fallback.innerHTML = `${icon('printer', 54)}<p>${t('3D недоступно в этом браузере','3D is unavailable in this browser')}</p>`
+  canvas.hidden = true
+  document.querySelector('#renderer-fallback').hidden = false
 }
 
-dom.addEventListener('click', dispatch)
-dom.addEventListener('change', change)
+dom.addEventListener('click', event => {
+  if (waitingForProgress) return
+  const command = event.target.closest('[data-action], [data-manage], [data-ui="choose-model"], [data-ui="sound"]')
+  if (command) withProgressLock(() => dispatch(event))
+  else dispatch(event)
+})
+dom.addEventListener('change', event => {
+  if (!waitingForProgress) withProgressLock(() => change(event))
+})
 dom.addEventListener('pointerdown', () => { pointerActiveUntil = Date.now() + 300 }, { passive: true })
 for (const type of ['dragstart', 'dragover', 'drop', 'dragend']) {
-  dom.addEventListener(type, event => handleManagementDrag(event, run, state, draw))
+  dom.addEventListener(type, event => handleManagementDrag(event, run, state, draw, withProgressLock))
 }
 document.addEventListener('keydown', event => {
+  if (waitingForProgress) return
   if (event.key === 'Escape') {
     if (panel) setPanel('')
     else if (dom.classList.contains('nav-open')) dom.classList.remove('nav-open')
@@ -579,7 +628,7 @@ document.addEventListener('keydown', event => {
   if (['INPUT','SELECT','TEXTAREA','BUTTON'].includes(event.target.tagName)) return
   if (event.code === 'Space' && screen === 'print' && state.tier && !panel && !state.job && !state.completed) {
     event.preventDefault()
-    run('print')
+    withProgressLock(() => run('print'))
   }
   if (event.key.toLowerCase() === 'r') scene?.resetCamera()
 })
@@ -588,7 +637,7 @@ window.addEventListener('storage', event => { if (event.key === saveKey) syncLoc
 document.addEventListener('visibilitychange', () => { if (document.hidden) save(true) })
 window.addEventListener('pagehide', () => save())
 window.setInterval(() => {
-  if (pauseStarted !== null) return
+  if (waitingForProgress || pauseStarted !== null) return
   const now = Date.now()
   const jobBefore = state.job
   if (tick(state, now)) {
@@ -617,36 +666,42 @@ function hasOfflineReport(report) {
 if (hasOfflineReport(report)) panel = 'offline'
 audio.configure(state.settings)
 draw()
-if (!sceneFailed) {
-  const atlas = new Image()
-  atlas.onload = () => {
-    document.documentElement.style.setProperty('--product-atlas', `url("${atlas.src}")`)
-    document.documentElement.classList.add('has-atlas')
-  }
-  atlas.src = import.meta.env.BASE_URL + 'product-atlas.webp'
+const atlas = new Image()
+atlas.onload = () => {
+  document.documentElement.style.setProperty('--product-atlas', `url("${atlas.src}")`)
+  document.documentElement.classList.add('has-atlas')
 }
+atlas.src = import.meta.env.BASE_URL + 'product-atlas.webp'
 
-platform.init().then(({ locale: platformLocale, cloudState }) => {
+function finishStartup({ locale: platformLocale, cloudState } = {}) {
   syncLocal()
-  if (cloudState && typeof cloudState.money === 'number' && customerActions === 0) {
+  if (waitingForProgress) {
     const local = parseProgress(observedLocal) ?? saved
     const localTime = local?.savedAt ?? local?.lastSeen ?? 0
-    const cloudTime = cloudState.savedAt ?? cloudState.lastSeen ?? 0
-    if (!local || cloudTime > localTime) {
-      state = migrate(cloudState, Date.now())
-      report = offline(state, Date.now())
-      if (hasOfflineReport(report)) panel = 'offline'
+    const cloudTime = cloudState?.savedAt ?? cloudState?.lastSeen ?? 0
+    const localHasPrinter = local?.tier > 0
+    const cloudHasPrinter = cloudState?.tier > 0
+    const preferCloud = Number.isFinite(cloudState?.money)
+      && (!local || (localHasPrinter === cloudHasPrinter ? cloudTime > localTime : cloudHasPrinter))
+    const snapshot = preferCloud ? cloudState : local
+    if (snapshot) {
+      const now = Date.now()
+      state = migrate(snapshot, now)
+      report = offline(state, now)
+      if (pauseStarted !== null) pauseStarted = now
     }
+    panel = hasOfflineReport(report) ? 'offline' : ''
+    waitingForProgress = false
   }
+  if (!state.settings.locale) state.settings.locale = browserLocale
   if (!state.settings.localeManual && platformLocale) state.settings.locale = validLocale(platformLocale)
   audio.configure(state.settings)
   platformReady = true
   platform.ready()
   platform.setPlaying(!['menu', 'settings'].includes(panel))
   draw()
+  if (panel === 'offline') document.querySelector('.close-modal')?.focus()
   save(true)
-}).catch(() => {
-  platformReady = true
-  platform.ready()
-  platform.setPlaying(true)
-})
+}
+
+platform.init().then(finishStartup, () => finishStartup())
