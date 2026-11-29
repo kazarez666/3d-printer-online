@@ -305,6 +305,39 @@
 .management .production-card { grid-template-columns: minmax(0, 1fr) auto; }
 .management .production-card h3 { font-size: 1.2rem; }
 .management .production-card .mg-room-reqs b { color: var(--mg-accent); }
+.management .mg-batch-form { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.management .mg-batch-heading { display: flex; align-items: center; gap: 9px; }
+.management .mg-batch-preview {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 46px;
+    height: 46px;
+    border: 1px solid var(--mg-line);
+    border-radius: 8px;
+    background: var(--mg-panel-deep);
+}
+.management .mg-batch-preview .product-thumb { width: 44px; height: 44px; }
+.management .mg-batch-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 8px; }
+.management .mg-batch-plan {
+    display: grid;
+    gap: 7px;
+    padding: 9px;
+    background: var(--mg-panel-deep);
+    border: 1px solid var(--mg-line);
+    border-radius: 8px;
+}
+.management .mg-batch-plan small, .management .mg-batch-shortcuts small { color: var(--mg-muted); font-size: .75rem; }
+.management .mg-batch-plan dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin: 0; }
+.management .mg-batch-plan dl > div { display: grid; align-content: start; gap: 3px; font-size: .77rem; }
+.management .mg-batch-plan dt { color: var(--mg-muted); }
+.management .mg-batch-plan dd { margin: 0; font-weight: 670; overflow-wrap: anywhere; }
+.management .mg-batch-plan [data-batch-profit] { color: var(--mg-accent); }
+.management .mg-batch-plan [data-batch-profit].mg-warning { color: #ffbf85; }
+.management .mg-batch-action { display: flex; align-items: center; justify-content: space-between; gap: 7px; flex-wrap: wrap; }
+.management .mg-batch-status .mg-meter { margin-top: 2px; }
+.management .mg-batch-shortcuts { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; }
+.management .mg-line-help { max-width: 60ch; }
 .management .mg-subheading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .management .mg-subheading > div:first-child { min-width: 0; }
 .management .mg-subheading p { margin-top: 3px; }
@@ -413,6 +446,7 @@
     .management .production-card { grid-template-columns: minmax(0, 1fr); padding: 12px; }
     .management .production-card .mg-room-action { grid-column: 1; }
     .management .production-card .mg-room-action .mg-button { width: 100%; min-height: 44px; }
+    .management .mg-batch-action .mg-button { width: 100%; }
     .management .mg-line-fields { grid-template-columns: 1fr 1fr; }
     .management .mg-palette { grid-column: 1 / -1; }
     .management .mg-pipeline span:not(.mg-icon) { font-size: .61rem; }

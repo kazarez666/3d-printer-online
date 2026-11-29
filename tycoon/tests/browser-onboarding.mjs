@@ -90,6 +90,14 @@ try {
   assert.equal(saved.staff.operator, 1);
   assert.equal(saved.workshopIntroDone, true);
   assert.equal(await guide.count(), 0);
+  const batch = page.locator('[data-production-batch]');
+  await batch.locator('[data-manage-field="batchModel"]').selectOption('cat');
+  await batch.locator('[data-manage-field="batchQty"]').selectOption('5');
+  await batch.locator('[data-action="launchQuickBatch"][data-qty="5"]').tap();
+  await page.locator('[data-production-job]').waitFor();
+  await page.clock.fastForward(120_000);
+  await page.getByRole('button', { name: 'Продать со склада' }).waitFor();
+  assert.equal((await read(page)).inventory.filter(item => item.model === 'cat').length, 5);
   await page.getByRole('button', { name: 'Настроить линии' }).waitFor();
   await page.locator('[data-workshop-next-order]').getByRole('button', { name: 'Открыть заказы' }).tap();
   await page.locator('[data-management="orders"] [data-order-id]').first().waitFor();

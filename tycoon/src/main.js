@@ -149,7 +149,7 @@ function toast(text, error = false) {
 const soundFor = {
   buyPrinter: 'unlock', buyMaterial: 'buy', print: 'start', sell: 'sell', take: 'collect', collect: 'collect',
   shipOrder: 'order', upgradeRoom: 'unlock', hire: 'buy', build: 'buy', research: 'unlock', claimAchievement: 'rare',
-  createLine: 'line', launchWorkshopBatch: 'line', launchOrderBatch: 'line', launchOrderPrint: 'start',
+  createLine: 'line', launchWorkshopBatch: 'line', launchQuickBatch: 'line', launchOrderBatch: 'line', launchOrderPrint: 'start',
   toggleLine: 'line', reward: 'rare'
 }
 
@@ -167,6 +167,7 @@ function actionSuccess(type, result, payload) {
   if (type === 'take') return t('Изделие на складе', 'Print moved to storage')
   if (type === 'shipOrder') return t('Заказ отправлен', 'Order shipped')
   if (type === 'launchWorkshopBatch') return t('Первая партия запущена', 'First batch started')
+  if (type === 'launchQuickBatch') return t(`Партия запущена · ${fmt(result.qty)} шт.`, `Batch started · ${fmt(result.qty)} items`)
   if (type === 'launchOrderBatch') return t('Партия для заказа запущена', 'Order batch started')
   if (type === 'launchOrderPrint') return t('Печать для заказа запущена', 'Print for order started')
   if (type === 'upgradeRoom') return t('Пора осваивать новое помещение!', 'Your new workspace is open!')
@@ -184,7 +185,7 @@ function run(type, payload = {}) {
   const now = pauseStarted ?? Date.now()
   const result = act(state, type, payload, now)
   if (!result.ok) {
-    if (type === 'launchOrderBatch' || type === 'launchOrderPrint') draw()
+    if (type === 'launchOrderBatch' || type === 'launchOrderPrint' || type === 'launchQuickBatch') draw()
     audio.play('error')
     toast(actionError(result.code, t), true)
     return result

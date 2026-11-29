@@ -6,7 +6,7 @@ import './management.css';
 const productsById = new Map(PRODUCTS.map(product => [product.id, product]));
 const state = {
     factoryTab: 'overview', build: '', move: '', collectionSort: 'shelf', collectionFilter: '', inspect: '',
-    lines: {}, orderFilter: '', warehouseFilter: '',
+    lines: {}, orderFilter: '', warehouseFilter: '', batchModel: '', batchQty: 3,
 };
 
 const rarityNames = {
@@ -186,6 +186,17 @@ function orderPlanEstimate(plan, h) {
         <div><dt>${printCost}</dt><dd data-order-plan-cost>≈ ${costs}</dd></div>${estimateProfit}</dl></div>`;
 }
 
+function buyMissingFilament(s, materialId, shortage, h) {
+    const material = simulation.MATERIALS.find(entry => entry.id === materialId);
+    const cost = material ? filamentCost(material, shortage) : 0;
+    if (!material || shortage <= 0 || shortage > material.grams * 4 || cost > s.money) {
+        return manageButton('go', h.t('В магазин пластика', 'Go to filament shop'), { page: 'materials' });
+    }
+    const grams = h.fmt(shortage);
+    const purchase = h.t(`Купить ${grams} г · ${h.money(cost)}`, `Buy ${grams} g · ${h.money(cost)}`);
+    return simButton('buyMaterial', purchase, { id: materialId, grams: shortage }, { primary: true });
+}
+
 function orderPlanAction(plan, s, h) {
     const { kind, code, qty } = plan;
     if (!code && kind) {
@@ -223,14 +234,7 @@ function orderPlanAction(plan, s, h) {
         case 'materials': {
             const grams = h.fmt(plan.shortage);
             const note = h.t(`Не хватает ${grams} г пластика.`, `You need ${grams} g more filament.`);
-            const material = simulation.MATERIALS.find(entry => entry.id === plan.material);
-            if (!material || plan.shortage > material.grams * 4) {
-                return [go('materials', 'В магазин пластика', 'Go to filament shop'), note];
-            }
-            const cost = filamentCost(material, plan.shortage);
-            if (cost > s.money) return [go('materials', 'В магазин пластика', 'Go to filament shop'), note];
-            const purchase = h.t(`Купить ${grams} г · ${h.money(cost)}`, `Buy ${grams} g · ${h.money(cost)}`);
-            return [simButton('buyMaterial', purchase, { id: material.id, grams: plan.shortage }, { primary: true }), note];
+            return [buyMissingFilament(s, plan.material, plan.shortage, h), note];
         }
         case 'full':
             return [go('warehouse', 'На склад', 'Go to warehouse'), h.t('Освободите место на складе для партии.', 'Make room in the warehouse for this batch.')];
@@ -327,7 +331,8 @@ function roomOffer(s, h) {
 }
 
 function factoryView(s, h) {
-    const details = state.factoryTab === 'lines' ? linesView(s, h)
+    const lineHelp = `<p class="mg-line-help">${h.t('Линия — это очередь одного принтера. Подключите принтер, добавьте модели в очередь и запустите печать.', 'A line is the queue for one printer. Set it up, add items to its queue and start printing.')}</p>`;
+    const details = state.factoryTab === 'lines' ? lineHelp + linesView(s, h)
         : state.factoryTab === 'floor' ? floorView(s, simulation.STAGES[s.stage], h) : '';
     return details + roomOffer(s, h);
 }
@@ -338,9 +343,9 @@ export function showProductionScene() {
 
 export function renderProductionTop(s, h) {
     const tabs = [
-        ['overview', h.t('Обзор', 'Overview')],
+        ['overview', h.t('Партии', 'Batches')],
         ['floor', h.t('План цеха', 'Floor plan')],
-        ['lines', h.t('Линии', 'Lines')],
+        ['lines', h.t('Настройка линий', 'Line setup')],
     ];
     const tabButtons = tabs.map(([tab, name]) =>
         manageButton('factoryTab', name, { tab }, { active: state.factoryTab === tab })
@@ -350,23 +355,120 @@ export function renderProductionTop(s, h) {
 }
 
 function productionOverview(s, h) {
-    const suggestOrders = s.stage === 1 && s.workshopIntroDone;
-    const nextOrder = suggestOrders ? `<article class="mg-room-offer production-card" data-workshop-next-order><div class="mg-room-copy">
-        <h3>${h.t('Партии для заказов', 'Print batches for orders')}</h3>
-        <p>${h.t('В карточке заказа можно запустить печать недостающих изделий и отправить готовую партию.', 'Open an order to print the missing items and ship the finished batch.')}</p>
-        </div><div class="mg-room-action">${manageButton('browseOrders', h.t('Открыть заказы', 'Open orders'), {}, { primary: true })}</div></article>` : '';
-    const inventory = manageButton('go', h.t('На склад', 'Go to warehouse'), { page: 'warehouse' });
-    const orders = suggestOrders ? '' : manageButton('go', h.t('К заказам', 'Browse orders'), { page: 'orders' });
-    const lines = manageButton('factoryTab', h.t('Настроить линии', 'Manage lines'), { tab: 'lines' }, { primary: !suggestOrders });
-    if (!s.lines.length) {
-        const detail = s.staff.operator
-            ? h.t('Во вкладке «Линии» выберите модель для принтера и добавьте партию в очередь.', 'On the Lines tab, choose a model for a printer and add a batch to its queue.')
-            : h.t('Наймите оператора, затем выберите модель и размер партии во вкладке «Линии».', 'Hire an operator, then choose a model and batch size on the Lines tab.');
-        const action = s.staff.operator ? lines : manageButton('go', h.t('К найму оператора', 'Go to hiring'), { page: 'staff' }, { primary: true });
-        return `${nextOrder}<article class="mg-room-offer production-card"><div class="mg-room-copy"><h3>${h.t('Запустите линию печати', 'Start a production line')}</h3><p>${detail}</p></div><div class="mg-room-action">${action}</div></article>`;
+    const job = simulation.getQuickBatchStatus(s);
+    const done = job && job.produced >= job.qty;
+    const orders = s.orders.filter(order => order.expires > h.now);
+    const ready = orders.filter(order => simulation.orderEligible(s, order).length >= order.qty).length;
+    const openOrders = manageButton('browseOrders', h.t('Открыть заказы', 'Open orders'), {}, { primary: ready > 0 });
+    const inventory = manageButton('browseWarehouse', h.t('Склад и продажа', 'Warehouse and sales'));
+    const lines = manageButton('factoryTab', h.t('Настроить линии', 'Manage lines'), { tab: 'lines' });
+    const orderSummary = ready
+        ? h.t(`К отправке готово ${h.fmt(ready)} из ${h.fmt(orders.length)} заказов`, `${h.fmt(ready)} of ${h.fmt(orders.length)} orders ready to ship`)
+        : h.t(`Открытых заказов — ${h.fmt(orders.length)}`, `${h.fmt(orders.length)} open orders`);
+    const shortcuts = `<div class="mg-batch-shortcuts" data-workshop-next-order><small>${orderSummary}</small><div class="mg-tabs">${openOrders}${inventory}${lines}</div></div>`;
+    const activity = s.stage >= 2 && s.lines.length ? simulation.getProduction(s) : null;
+    const stats = activity ? `<div class="mg-stat-row">
+        ${stat(h, 'printer', `${activity.running} / ${activity.lanes}`, h.t('Запущено линий', 'Lines running'))}
+        ${stat(h, 'bolt', `${h.fmt(activity.rate)} ${h.t('шт/мин', 'pcs/min')}`, h.t('Производительность', 'Throughput'))}
+        ${stat(h, 'package', h.fmt(activity.waiting), h.t('Линий в ожидании', 'Lines waiting'))}
+        ${stat(h, 'coin', h.money(activity.profit), h.t('Прибыль за минуту', 'Profit per minute'))}
+        </div>` : '';
+    return `${job ? quickBatchStatus(job, done, s, h) : ''}${job && !done ? '' : quickBatchForm(s, h)}${shortcuts}${stats}`;
+}
+
+function quickBatchStatus(job, done, s, h) {
+    const { model, qty, produced, line } = job;
+    const name = itemName(productsById.get(model), h);
+    const title = done ? h.t('Партия готова', 'Batch complete') : h.t('Партия в работе', 'Batch in progress');
+    const counter = h.t('Поступило на склад', 'Delivered to the warehouse');
+    let action = '';
+    let detail = '';
+    if (done) {
+        if (s.inventory.some(item => item.model === model)) {
+            action = manageButton('browseWarehouse', h.t('Продать со склада', 'Sell from warehouse'), { id: model }, { primary: true });
+        }
+    } else if (!line.running) {
+        detail = h.t('Печать на паузе.', 'Printing is paused.');
+        action = simButton('toggleLine', h.t('Продолжить печать', 'Resume printing'), { id: line.id }, { primary: true });
+    } else if (line.blocked === 'materials') {
+        const material = line.queue[0]?.material ?? line.material;
+        const filament = simulation.MATERIALS.find(entry => entry.id === material);
+        const name = filament && h.t(filament.ru, filament.en);
+        detail = name ? h.t(`Нужен пластик ${name}.`, `The batch needs ${name} filament.`) : productionBlockLabel(line.blocked, h);
+        action = manageButton('go', h.t('В магазин пластика', 'Go to filament shop'), { page: 'materials' }, { primary: true });
+    } else if (line.blocked === 'full') {
+        detail = productionBlockLabel(line.blocked, h);
+        action = manageButton('browseWarehouse', h.t('Освободить склад', 'Make room in storage'), {}, { primary: true });
+    } else if (line.blocked === 'staff') {
+        detail = productionBlockLabel(line.blocked, h);
+        action = manageButton('go', h.t('К персоналу', 'Go to staff'), { page: 'staff' }, { primary: true });
+    } else {
+        detail = line.blocked ? productionBlockLabel(line.blocked, h) : label(phaseNames[line.phase], h, ['В работе', 'In progress']);
     }
-    const activity = simulation.getProduction(s);
-    return `${nextOrder}<div class="mg-stat-row">${stat(h, 'printer', `${activity.running} / ${activity.lanes}`, h.t('Запущено линий', 'Lines running'))}${stat(h, 'bolt', `${h.fmt(activity.rate)} ${h.t('шт/мин', 'pcs/min')}`, h.t('Производительность', 'Throughput'))}${stat(h, 'package', h.fmt(activity.waiting), h.t('Линий в ожидании', 'Lines waiting'))}${stat(h, 'coin', h.money(activity.profit), h.t('Прибыль за минуту', 'Profit per minute'))}</div><div class="mg-tabs">${lines}${inventory}${orders}</div>`;
+    return `<article class="mg-room-offer production-card mg-batch-status" data-production-job>
+        <div class="mg-room-copy"><h3>${title}</h3><p>${esc(name)} · ${h.fmt(qty)} ${h.t('шт.', 'pcs')}${detail ? ` · ${esc(detail)}` : ''}</p>
+        <div class="mg-numerator"><span>${counter}</span><strong>${h.fmt(produced)} / ${h.fmt(qty)}</strong></div>
+        ${meter(produced, qty, counter)}</div>${action ? `<div class="mg-room-action">${action}</div>` : ''}</article>`;
+}
+
+function quickBatchForm(s, h) {
+    const printers = s.equipment.filter(device => device.type === 'printer');
+    const maxTier = printers.length ? Math.max(...printers.map(device => device.tier)) : s.tier;
+    const products = PRODUCTS.filter(product => product.tier <= maxTier && simulation.isUnlocked(s, product));
+    const model = products.find(product => product.id === state.batchModel)
+        || products.find(product => product.id === simulation.INTRO_ORDERS.workshop.model)
+        || products[0];
+    const { batchQty: qty } = state;
+    const plan = simulation.getQuickBatchPlan(s, { model: model?.id, qty }, h.now);
+    const models = products.map(product => option(product.id, itemName(product, h), product === model)).join('');
+    const sizes = simulation.QUICK_BATCH_SIZES.map(size => option(size, `${h.fmt(size)} ${h.t('шт.', 'pcs')}`, size === qty)).join('');
+    const [action, detail] = quickBatchAction(plan, s, h);
+    const filament = simulation.MATERIALS.find(material => material.id === plan.material);
+    const printer = simulation.PRINTERS[plan.tier - 1];
+    const estimate = filament && printer ? `<div class="mg-batch-plan" data-production-estimate>
+        <small>${h.t('Принтер', 'Printer')} · ${esc(h.t(printer.ru, printer.en))}</small>
+        <dl>
+            <div><dt>${h.t('Пластик', 'Filament')}</dt><dd>${h.fmt(plan.grams)} ${h.t('г', 'g')} · ${esc(h.t(filament.ru, filament.en))}</dd></div>
+            <div><dt>${h.t('Время', 'Time')}</dt><dd>≈ ${plan.seconds < 60 ? `${h.fmt(Math.ceil(plan.seconds))} ${h.t('с', 's')}` : `${h.fmt(Math.ceil(plan.seconds / 60))} ${h.t('мин', 'min')}`}</dd></div>
+            <div><dt>${h.t('Прибыль при продаже', 'Profit if sold')}</dt><dd data-batch-profit${plan.profit < 0 ? ' class="mg-warning"' : ''}>≈ ${h.money(plan.profit)}</dd></div>
+        </dl>
+        </div>` : '';
+    const preview = model ? `<span class="mg-batch-preview">${h.thumbnail(model.id, itemName(model, h), plan.color)}</span>` : '';
+    return `<article class="mg-room-offer production-card mg-batch-form" data-production-batch>
+        <div class="mg-batch-heading">${preview}<div class="mg-room-copy"><h3>${h.t('Напечатать партию', 'Print a batch')}</h3><p>${h.t('Выберите игрушку и количество. Готовые изделия поступят на склад.', 'Choose an item and quantity. Finished items go to the warehouse.')}</p></div></div>
+        <div class="mg-batch-fields">
+            <label class="mg-field">${h.t('Игрушка', 'Item')}<select id="quick-batch-model" data-manage-field="batchModel" ${model ? '' : 'disabled'}>${models}</select></label>
+            <label class="mg-field">${h.t('Количество', 'Quantity')}<select id="quick-batch-qty" data-manage-field="batchQty">${sizes}</select></label>
+        </div>
+        ${estimate}
+        ${detail || action ? `<div class="mg-batch-action">${detail ? `<p data-batch-status>${esc(detail)}</p>` : ''}${action}</div>` : ''}
+        </article>`;
+}
+
+function quickBatchAction(plan, s, h) {
+    const { model, qty, material, mode, tier, printer, color, grams, materialCost, payrollCost, code } = plan;
+    const go = (page, ru, en) => manageButton('go', h.t(ru, en), { page }, { primary: true });
+    switch (code) {
+        case '':
+            return [simButton('launchQuickBatch', `${icon(h, 'play')}${h.t('Запустить печать', 'Start printing')}`,
+                { model, qty, material, mode, tier, printer, color, grams, 'material-cost': materialCost, 'payroll-cost': payrollCost }, { primary: true }), ''];
+        case 'materials':
+            return [buyMissingFilament(s, material, plan.shortage, h),
+                h.t(`Не хватает ${h.fmt(plan.shortage)} г пластика.`, `You need ${h.fmt(plan.shortage)} g more filament.`)];
+        case 'staff':
+            return [go('staff', 'К персоналу', 'Go to staff'), h.t('Для печати нужен свободный оператор.', 'Printing needs an available operator.')];
+        case 'printer':
+            return [manageButton('factoryTab', h.t('Открыть план цеха', 'Open floor plan'), { tab: 'floor' }, { primary: true }),
+                h.t('Установите подходящий принтер на плане цеха.', 'Place a compatible printer on the floor plan.')];
+        case 'busy':
+            return [manageButton('factoryTab', h.t('Проверить принтеры', 'Check printers'), { tab: 'lines' }),
+                h.t('Подходящие принтеры заняты. Можно дождаться окончания печати.', 'Compatible printers are busy. Wait for a print to finish.')];
+        case 'full':
+            return [manageButton('browseWarehouse', h.t('Освободить склад', 'Make room in storage'), {}, { primary: true }),
+                h.t('Освободите место или выберите меньшую партию.', 'Make room or choose a smaller batch.')];
+        default:
+            return [go('catalog', 'К чертежам', 'Go to blueprints'), h.t('Выберите доступную игрушку для печати.', 'Choose an unlocked item to print.')];
+    }
 }
 
 function workshopIntro(s, h) {
@@ -391,7 +493,7 @@ function workshopIntro(s, h) {
         tip = h.t(`На найм оператора не хватает ${shortfall}. Продайте несколько изделий с ручного принтера.`, `Earn ${shortfall} more to hire an operator. You can sell prints from your manual printer.`);
         button = manageButton('go', h.t('К ручной печати', 'Back to manual printing'), { page: 'print' }, { primary: true });
     } else if (!line) {
-        tip = h.t('Для партии нужен свободный принтер. Добавьте его на плане цеха или освободите принтер во вкладке «Линии».', 'The batch needs a free printer. Build one on the floor plan or free up a printer on the Lines tab.');
+        tip = h.t('Для партии нужен свободный принтер. Его можно добавить на плане цеха или освободить во вкладке «Настройка линий».', 'The batch needs a free printer. Build one on the floor plan or free up a printer on the Line setup tab.');
         button = manageButton('factoryTab', h.t('Открыть план цеха', 'Open floor plan'), { tab: 'floor' }, { primary: true });
     } else if (line.blocked === 'staff' || !s.staff.operator) {
         tip = h.t('Назначьте оператора на этот принтер в разделе «Персонал».', 'Assign an operator to this printer in Staff.');
@@ -492,7 +594,7 @@ function linesView(s, h) {
 
 function lineCreate(printer, s, h) {
     const config = state.lines[printer.id] ?? lineDefaults(printer, s);
-    return `<article class="mg-line-card"><div class="mg-subheading"><div>${icon(h, 'printer')}<h3>${h.t('Принтер', 'Printer')} ${printer.x + 1}.${printer.y + 1}</h3><p>${esc(h.t(simulation.PRINTERS[printer.tier - 1]?.ru, simulation.PRINTERS[printer.tier - 1]?.en))}</p></div>${manageButton('createLine', h.t('Создать линию', 'Create line'), { id: printer.id }, { primary: true })}</div>${lineInputs(config, printer.id, printer, s, h)}</article>`;
+    return `<article class="mg-line-card"><div class="mg-subheading"><div>${icon(h, 'printer')}<h3>${h.t('Принтер', 'Printer')} ${printer.x + 1}.${printer.y + 1}</h3><p>${esc(h.t(simulation.PRINTERS[printer.tier - 1]?.ru, simulation.PRINTERS[printer.tier - 1]?.en))}</p></div>${manageButton('createLine', h.t('Подключить принтер', 'Set up printer'), { id: printer.id }, { primary: true })}</div>${lineInputs(config, printer.id, printer, s, h)}</article>`;
 }
 
 function lineCard(line, printer, s, h) {
@@ -619,6 +721,10 @@ export function handleManagementClick(event, run, s, redraw) {
             state.orderFilter = '';
             callbacks.navigate?.('orders');
             return true;
+        case 'browseWarehouse':
+            state.warehouseFilter = id && s.inventory.some(item => item.model === id) ? id : '';
+            callbacks.navigate?.('warehouse');
+            return true;
         case 'inspect': {
             state.inspect = id || '';
             const item = (s.collection || []).find(possession => possession.id === id);
@@ -698,7 +804,11 @@ export function handleManagementChange(event, run, s, redraw) {
         case 'orderFilter':
         case 'warehouseFilter':
         case 'buildTier':
+        case 'batchModel':
             state[field] = value;
+            break;
+        case 'batchQty':
+            state.batchQty = Number(value);
             break;
         case 'shelfSlot':
             run('setShelfSlot', { id, slot: Number(value) });

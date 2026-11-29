@@ -149,6 +149,11 @@ function lineFrom(raw, s, now) {
     pausedAt: bounded(raw.pausedAt, 0, now, 0),
     orderId: typeof raw.orderId === 'string' ? raw.orderId : null,
     manualShip: raw.manualShip === true,
+    quickBatch: raw.quickBatch && products.has(raw.quickBatch.model) ? {
+      model: raw.quickBatch.model,
+      qty: integer(raw.quickBatch.qty, 1, 10, 1),
+      before: integer(raw.quickBatch.before, 0, 100000000, 0),
+    } : null,
     counted: Boolean(raw.counted),
   };
 }
@@ -389,6 +394,32 @@ function quoteOrderPrint(s, order, missing, devices, kind, now) {
     }
   }
   return best;
+}
+
+export const QUICK_BATCH_SIZES = [1, 3, 5, 10];
+
+export function getQuickBatchStatus(s) {
+  const line = s.lines.find((entry) => entry.quickBatch);
+  if (!line) return null;
+  const { model, qty, before } = line.quickBatch;
+  const produced = Math.max(0, Math.min(qty, line.produced - before));
+  return { line, model, qty, produced, remaining: qty - produced, running: line.running, blocked: line.blocked };
+}
+
+export function getQuickBatchPlan(s, { model, qty } = {}, now = Date.now()) {
+  const product = products.get(model);
+  if (s.stage < 1) return { code: 'locked' };
+  if (!QUICK_BATCH_SIZES.includes(qty) || !isUnlocked(s, product)) return { code: 'invalid' };
+  const current = getQuickBatchStatus(s);
+  if (current?.remaining && (current.line.product || current.line.queue.length)) return { code: 'busy' };
+  if (warehouseCapacity(s) - s.inventory.length < qty) return { code: 'full' };
+  if (s.lines.filter((line) => line.running).length >= operatorCapacity(s)) return { code: 'staff' };
+  const target = { model, minQuality: 0, pay: 0 };
+  const devices = batchPrinters(s, target, now).filter(({ line }) => !line || line.quickBatch);
+  const plan = quoteOrderPrint(s, target, qty, devices, 'batch', now);
+  if (!plan) return { code: 'printer' };
+  const revenue = salePrice(product, materials.get(plan.material), plan.quality, 'standard') * qty;
+  return { ...plan, model, revenue, profit: revenue - plan.materialCost - plan.payrollCost, code: plan.shortage ? 'materials' : '' };
 }
 
 export function getOrderPrintPlan(s, orderOrId, now = Date.now()) {
@@ -926,6 +957,24 @@ function applyAction(s, type, payload, now) {
       s.lines.push(line);
       return pass({ line });
     }
+    case 'launchQuickBatch': {
+      const plan = getQuickBatchPlan(s, { model: payload.model, qty: Number(payload.qty) }, now);
+      if (plan.code) return fail(plan.code);
+      const expected = ['tier', 'printer', 'material', 'mode', 'color', 'grams', 'materialCost', 'payrollCost'];
+      if (expected.some((key) => payload[key] != null && String(payload[key]) !== String(plan[key]))) return fail('stale');
+      const { model, qty, printer, material, color, mode } = plan;
+      const result = plan.line ? pass({ line: plan.line }) : applyAction(s, 'createLine', { printer, model, material, color }, now);
+      if (!result.ok) return result;
+      for (const entry of s.lines) entry.quickBatch = null;
+      const { line } = result;
+      Object.assign(line, {
+        model, material, color, orderId: null, repeat: false, autoBuy: false, autoSell: false, manualShip: true,
+        quickBatch: { model, qty, before: line.produced },
+      });
+      line.queue.push({ model, material, color, mode, qty });
+      startLine(line, now);
+      return pass({ line, qty });
+    }
     case 'launchOrderBatch':
     case 'launchOrderPrint': {
       if (id === INTRO_ORDERS.workshop.id) return fail('locked');
@@ -946,6 +995,7 @@ function applyAction(s, type, payload, now) {
       if (!result.ok) return result;
       const { line } = result;
       Object.assign(line, { model, material, color, orderId: order.id, repeat: false, autoBuy: false, autoSell: false, manualShip: true });
+      line.quickBatch = null;
       line.queue.push({ model, material, color, mode, qty });
       startLine(line, now);
       return pass({ line, order, qty });
